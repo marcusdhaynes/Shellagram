@@ -8,11 +8,15 @@ const upstream = 'https://github.com/TelegramOrg/Telegram-web-z.git';
 const root = join(homedir(), '.shellagram-local-client', revision);
 const origin = 'http://127.0.0.1:1234/';
 const config = join(root, '.env');
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const npm = 'npm';
 const command = process.argv[2] || 'start';
 
 function run(executable, args) {
-  const result = spawnSync(executable, args, { cwd:root, stdio:'inherit', shell:false });
+  // All command arguments are fixed by this launcher; no credentials are passed on the command line.
+  const windowsNpm = process.platform === 'win32' && executable === npm;
+  const result = windowsNpm
+    ? spawnSync('cmd.exe', ['/d','/c','npm '+args.join(' ')], { cwd:root, stdio:'inherit', shell:false })
+    : spawnSync(executable, args, { cwd:root, stdio:'inherit', shell:false });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(executable + ' failed (' + result.status + ')');
 }
