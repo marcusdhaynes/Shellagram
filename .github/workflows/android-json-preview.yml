@@ -1,0 +1,49 @@
+name: Shellagram offline Android JSON viewer
+on:
+  push:
+    branches: [verify/android-json-preview]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test android-viewer/test.cjs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - name: Build app-only debug APK and verify permissions/signature
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          bash android-viewer/build-preview.sh
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$signer" verify --verbose --print-certs candidate/*.apk
+          "$aapt" dump permissions candidate/*.apk | tee /tmp/shellagram-permissions.txt
+          ! grep -E 'uses-permission.*(INTERNET|STORAGE)' /tmp/shellagram-permissions.txt
+          sha256sum candidate/*.apk
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          script: bash android-viewer/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shellagram-Local-JSON-Preview
+          path: candidate/*.apk
+          if-no-files-found: error
