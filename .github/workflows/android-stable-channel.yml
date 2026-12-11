@@ -1,0 +1,92 @@
+name: Shellagram stable Android channel qualification (draft)
+on:
+  push:
+    branches: [verify/android-stable-channel]
+  workflow_dispatch:
+    inputs:
+      version-code:
+        type: string
+        required: true
+        description: 'New monotonically increasing Android version code'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test android-viewer/test.cjs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - name: Build both synthetic versions with one temporary signing key
+        env:
+          QUALIFICATION: '1'
+          ANDROID_KEY_ALIAS: fixture
+          ANDROID_KS_PASS: fixture-only-not-production
+          ANDROID_KEY_PASS: fixture-only-not-production
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          export ANDROID_KEYSTORE="$tmp/ephemeral.p12"
+          keytool -genkeypair -keystore "$ANDROID_KEYSTORE" -storetype PKCS12 -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KS_PASS -keypass:env ANDROID_KEY_PASS -dname 'CN=Synthetic Android Update Qualification' -keyalg RSA -keysize 2048 -validity 2
+          export ANDROID_CERT_SHA256="$(keytool -exportcert -keystore "$ANDROID_KEYSTORE" -storepass:env ANDROID_KS_PASS -alias "$ANDROID_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
+          bash android-viewer/build-stable.sh 1 candidate/baseline.apk
+          bash android-viewer/build-stable.sh 2 candidate/update.apk
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          script: bash android-viewer/smoke-stable.sh
+  signed-candidate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/verify/android-stable-channel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: android-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build candidate with explicitly provisioned signing input
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          ANDROID_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          VERSION: ${{ inputs.version-code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          export ANDROID_KEYSTORE="$tmp/private.keystore"
+          printf '%s' "${KEYSTORE_B64:?provision signing input first}" | base64 --decode > "$ANDROID_KEYSTORE"
+          unset KEYSTORE_B64
+          bash android-viewer/build-stable.sh "$VERSION" candidate/Shellagram-Stable.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shellagram-Stable-Signed-Candidate
+          path: candidate/Shellagram-Stable.apk
+          if-no-files-found: error
