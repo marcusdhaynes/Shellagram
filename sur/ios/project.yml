@@ -1,0 +1,26 @@
+name: Shellagram
+options: {bundleIdPrefix: com.somniel}
+targets:
+  Shellagram:
+    type: application
+    platform: iOS
+    deploymentTarget: '16.0'
+    sources:
+      - Shellagram
+      # Bundled interface, staged into sur/ios/www by build-unsigned.sh
+      # (sur/tools/stage-interface.sh) BEFORE xcodegen runs. type: folder
+      # makes it a folder reference (not a group), so Xcode copies www/
+      # into the .app with its subdirectories intact instead of flattening
+      # the files into the bundle root. Not optional: a missing www/ must
+      # fail generation, not silently ship an empty shell again.
+      - path: www
+        type: folder
+        buildPhase: resources
+    info: {path: Shellagram/Info.plist}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.somniel.shellagram
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        GENERATE_INFOPLIST_FILE: NO

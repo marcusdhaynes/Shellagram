@@ -1,0 +1,65 @@
+{
+ "schema": "sur-container-config/2",
+ "appId": "shellagram",
+ "name": "Shellagram",
+ "repo": "marcusdhaynes/Shellagram",
+ "channel": "stable",
+ "keyId": "somniel-sur-2026-1",
+ "publicKey": "pinned in container from core/src/pinned-keys.js (somniel-sur-2026-1); never fetched",
+ "manifestUrl": "https://marcusdhaynes.github.io/Shellagram/sur/stable.json",
+ "blobBaseUrl": "https://marcusdhaynes.github.io/Shellagram/sur/objects/",
+ "hostingStatus": "PROPOSED, not live-verified \u2014 Pages URL + ETag/304 are parent browser gates; some apps deploy elsewhere (DreamHost) and may need sur/ there instead",
+ "entrypoint": "index.html",
+ "minNativeVersion": "0.1.0",
+ "bridge": {
+  "min": 1,
+  "max": 1
+ },
+ "health": {
+  "timeoutMs": 8000,
+  "requiredChecks": [
+   "booted",
+   "first-render"
+  ]
+ },
+ "update": {
+  "minIntervalHours": 6,
+  "triggers": [
+   "launch",
+   "resume",
+   "manual"
+  ],
+  "backgroundPolling": false,
+  "etag": true,
+  "meteredSmallBytes": 2097152,
+  "largeBytes": 26214400,
+  "activate": "next-launch",
+  "rollback": "previous verified slot + quarantine",
+  "web": "no-op, never ribbon"
+ },
+ "bundle": {
+  "include": [
+   "public"
+  ],
+  "stripPrefix": "public/",
+  "exclude": [],
+  "note": "public/{index.html,app.js,style.css} only, measured from GitHub today. db/, supabase/, test/, docs/ out."
+ },
+ "buildCommand": "none",
+ "shellToday": "NONE \u2014 static public/ + Supabase functions (verified GitHub)",
+ "android": "NEW thin Java WebView shell from shared template (lightest; no Tauri needed for 3 files)",
+ "desktop": "NEW Tauri shell or PWA-only \u2014 decision",
+ "blockers": [
+  "No native shell, no package ID, no keystore \u2014 all new; shell choice is Marcus's",
+  "Login-EXCLUDED from Somniel Login permanently (Phase1); own Telegram pairing only",
+  "SECURE BOUNDARY: Telegram session/pairing tokens must stay in native secure storage / Supabase functions, never in bundle, never returnable to bundle code via bridge",
+  "~3s visible refresh (Phase1) \u2014 sync/data budget fix before container, or container inherits bad battery",
+  "Product intent beyond pairing unknown (Phase1); TV/console companion probably pointless \u2014 do not build without a use case"
+ ],
+ "status": "uniform Pheme-pattern container staged 2026-12-21; NOT pushed/compiled/on-device",
+ "identity": {
+  "applicationId": "com.somniel.shellagram.android",
+  "baseId": "com.somniel.shellagram",
+  "note": "NEW identity (no shell/APK live in repo); com.somniel.shellagram.android per fallback rule, Marcus can rename before first signing - after that it is permanent."
+ }
+}

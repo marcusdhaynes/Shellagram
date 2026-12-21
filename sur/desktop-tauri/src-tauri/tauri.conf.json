@@ -1,0 +1,40 @@
+{
+ "$schema": "https://schema.tauri.app/config/2",
+ "productName": "Shellagram",
+ "version": "1.0.0",
+ "identifier": "com.somniel.shellagram",
+ "build": {
+  "frontendDist": "../src"
+ },
+ "app": {
+  "windows": [
+   {
+    "title": "Shellagram",
+    "width": 1200,
+    "height": 800
+   }
+  ]
+ },
+ "bundle": {
+  "active": true,
+  "targets": "all",
+  "icon": [
+   "icons/icon.png"
+  ],
+  "resources": {
+   "../bundled": "bundled"
+  },
+  "windows": {
+   "webviewInstallMode": {
+    "type": "downloadBootstrapper"
+   }
+  },
+  "linux": {
+   "deb": {},
+   "rpm": {},
+   "appimage": {
+    "bundleMediaFramework": false
+   }
+  }
+ }
+}

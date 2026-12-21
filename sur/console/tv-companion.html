@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>Shellagram TV</title>
+<style>body{background:#111;color:#eee;font:24px system-ui}:focus{outline:4px solid #fc0}</style>
+<h1>Shellagram</h1><p>Controller-first companion loading the same universal bundle.</p>
+<script>
+// Gamepad -> focus navigation (D-pad/left stick, A=click, B=back). No native console code.
+let last=0;function poll(t){const g=navigator.getGamepads?.()[0];
+ if(g&&t-last>180){const b=i=>g.buttons[i]?.pressed;
+  const els=[...document.querySelectorAll('a,button,[tabindex]')];
+  let i=els.indexOf(document.activeElement);
+  if(b(15)||b(13)||g.axes[0]>.5)i=Math.min(els.length-1,i+1);
+  if(b(14)||b(12)||g.axes[0]<-.5)i=Math.max(0,i-1);
+  if(els[i])els[i].focus(); if(b(0))document.activeElement?.click();
+  if(b(1))history.back(); last=t} requestAnimationFrame(poll)} requestAnimationFrame(poll);
+// Bundle entry: hosted SUR web entry (same stable.json release).
+document.body.insertAdjacentHTML('beforeend','<a href="https://marcusdhaynes.github.io/Shellagram/?sur-tv=1" tabindex="0">Open Shellagram</a>');
+</script>

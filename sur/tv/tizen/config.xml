@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="com.somniel.shellagram" version="1.0.0"><tizen:application id="com.somniel.shellagram" package="com.somniel.shellagram" required_version="3.0"/><content src="index.html"/><name>Shellagram</name><tizen:profile name="tv-samsung"/><tizen:privilege name="http://tizen.org/privilege/internet"/></widget>

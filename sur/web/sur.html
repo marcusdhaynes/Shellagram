@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><title>Shellagram SUR</title><script>
+if(new URLSearchParams(location.search).get("sur")==="1")navigator.serviceWorker.register("./sur-sw.js",{scope:"./sur-scope/"});
+else location.replace("./");
+</script>

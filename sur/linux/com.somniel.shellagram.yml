@@ -1,0 +1,11 @@
+app-id: com.somniel.shellagram
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: shellagram
+finish-args: [--share=network, --socket=wayland, --socket=fallback-x11, --device=dri]
+modules:
+  - name: shellagram
+    buildsystem: simple
+    build-commands: [install -Dm755 shellagram /app/bin/shellagram]
+    sources: [{type: file, path: shellagram}] # CI-produced Tauri binary

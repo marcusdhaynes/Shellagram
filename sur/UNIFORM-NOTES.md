@@ -1,0 +1,6 @@
+# Shellagram uniform SUR - staged 2026-12-21
+Identity: NEW com.somniel.shellagram.android (no shell/APK/applicationId live in repo; rename before first signing only).
+Bundle: static public/ as-is, no build, web untouched; db/ supabase/ test/ docs/ out. Telegram session/pairing tokens stay Supabase/native, never bundle/bridge; secret-scan fails bot tokens/private keys/service-role JWTs. Login-excluded permanently.
+~3s refresh: NOT fixed in web (no web changes). Container-side only: MainActivity onPause pauseTimers/onResume resumeTimers, so timers stop in background; visible foreground refresh + data cost remain exactly as web - needs Marcus-approved web fix later. Desktop/iOS background throttling is OS WebView default, unproven.
+Native features lost: none - no native shell existed. Not gained: push notifications, background Telegram sync, secure native token storage, share sheet, TV/console use case (configs present from uniform template, probably pointless - do not ship TV without use case).
+Blockers: keystore/new signing identity, Pheme placeholder icon (icon.png.b64) must be replaced, manifest Pages URL proposed/unverified (ETag), desktop health TODO inherited, iOS Apple account, product intent.
