@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
+exec > >(tee /tmp/sur-desktop.log) 2>&1
+set -e
+on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then echo "::error::$(tail -c 1500 /tmp/sur-desktop.log | tr '\n' ' ')"; fi; }; trap on_exit EXIT
 cd "$(dirname "$0")/../.."
 OS=$(uname -s)
 mkdir -p sur/dist && tar -xzf sur/dist/sur-bundle.tar.gz -C sur/dist
@@ -30,6 +33,9 @@ rm -rf "$D"; ls -l sur/desktop/dist/
 # --- Artifact verification: green CI must mean the app is IN the zip. ---
 # Zip entry names use '/' on every OS (zipfile), Windows included.
 if python3 --version >/dev/null 2>&1; then PY=python3; else PY=python; fi
+# Git Bash (MSYS2) rewrites args starting with '/' to C:/Program Files/Git/...
+# when calling native python.exe, mangling the verify regexes on Windows.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 "$PY" sur/tools/verify-artifact.py zip "$D.zip" \
   --require '/shellagram-sur(\.exe)?$' \
   --require '/bundled/index\.html$' \
