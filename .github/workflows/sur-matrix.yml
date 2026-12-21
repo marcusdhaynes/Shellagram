@@ -1,0 +1,64 @@
+name: SUR containers
+on:
+  push:
+    branches: [sur-containers]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bash sur/build-bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sur-bundle
+          path: sur/dist/sur-bundle.tar.gz
+  android:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: sur-bundle, path: sur/dist}
+      - run: bash sur/android/build-apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sur-android-apk
+          path: sur/android/app/build/outputs/apk/release/*.apk
+  desktop:
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, artifact: sur-linux}
+          - {os: macos-latest, artifact: sur-macos}
+          - {os: windows-2022, artifact: sur-windows}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: sur-bundle, path: sur/dist}
+      - shell: bash
+        run: bash sur/desktop/build-desktop.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: sur/desktop/dist/*
+  ios-unsigned:
+    needs: bundle
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: sur-bundle, path: sur/dist}
+      - run: bash sur/ios/build-unsigned.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sur-ios-unsigned
+          path: sur/ios/build/*.ipa
