@@ -1,13 +1,9 @@
-# STAGED COPY — activate by copying this file to
-# .github/workflows/sur-release.yml (see sur/ci/README.md). It is inert here:
-# GitHub only runs workflows under .github/workflows/.
-#
-# Manual dispatch only. Run it from the sur-containers branch (Actions tab ->
-# "SUR release" -> Run workflow -> branch: sur-containers). Publishes a
-# GitHub Release tagged sur-v<version> with every built artifact.
-# Web + Android are required; Linux/Windows/macOS are best-effort.
+# STAGED COPY - activate by copying verbatim to
+# .github/workflows/sur-release.yml on sur-containers (connector 403).
+# SUR-REPUBLISH-FIX: macOS/iOS optional - watch without --exit-status,
+# required-assets gate (signed APK + single Windows .exe + Linux + bundle)
+# decides publishability; optional absence never blocks. Gates stay.
 name: SUR release
-
 on:
   workflow_dispatch:
     inputs:
@@ -20,14 +16,12 @@ on:
         required: true
         default: "Shellagram"
       signed_android:
-        description: "Sign Android with keystore secrets (Pheme only)"
+        description: "Sign Android with keystore secrets"
         type: boolean
-        default: false
-
+        default: true
 permissions:
-  contents: write   # create the release + tag
-  actions: write    # dispatch the sur-matrix workflow
-
+  contents: write
+  actions: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,8 +41,7 @@ jobs:
             --workflow sur-matrix.yml --branch "$GITHUB_REF_NAME" \
             --limit 1 --json databaseId --jq '.[0].databaseId')
           echo "Watching sur-matrix run $run_id"
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" || true # optional mac/iOS cancelled by capacity; required artifacts checked in release job
-
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" || true
   release:
     needs: build
     runs-on: ubuntu-latest
@@ -64,7 +57,12 @@ jobs:
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --dir dist
           find dist -type f -exec mv -t dist {} + 2>/dev/null || true
           ls -la dist
-          ls dist/*.apk dist/*windows* dist/*linux* >/dev/null
+          # Required-assets gate: macOS/iOS optional, these are not.
+          ls dist/*.apk dist/*windows*.exe dist/*linux* dist/*bundle* >/dev/null
+          if ls dist/*android-unsigned.apk dist/*windows*.zip >/dev/null 2>&1; then
+            echo "::error::unsigned APK or zipped Windows asset present; refusing to publish"; exit 1
+          fi
+          test "${{ inputs.signed_android }}" = "true" || { echo "::error::signed_android required"; exit 1; }
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
