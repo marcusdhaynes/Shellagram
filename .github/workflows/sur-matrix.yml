@@ -3,6 +3,19 @@ on:
   push:
     branches: [sur-containers]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (tag becomes sur-v<version>)"
+        required: true
+        default: "0.1.0"
+      app_name:
+        description: "App display name"
+        required: true
+        default: "Shellagram"
+      signed_android:
+        description: "Sign Android with keystore secrets (Pheme only)"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
