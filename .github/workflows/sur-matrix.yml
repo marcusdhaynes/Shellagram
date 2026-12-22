@@ -3,19 +3,6 @@ on:
   push:
     branches: [sur-containers]
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version (tag becomes sur-v<version>)"
-        required: true
-        default: "0.1.0"
-      app_name:
-        description: "App display name"
-        required: true
-        default: "Shellagram"
-      signed_android:
-        description: "Sign Android with keystore secrets (Pheme only)"
-        type: boolean
-        default: false
 permissions:
   contents: read
 jobs:
@@ -24,8 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+        with: {node-version: 24}
       - run: bash sur/build-bundle.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -39,10 +25,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {name: sur-bundle, path: sur/dist}
       - run: bash sur/android/build-apk.sh
+        env:
+          KEYSTORE_B64: ${{ secrets.SHELLAGRAM_ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SHELLAGRAM_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SHELLAGRAM_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SHELLAGRAM_ANDROID_KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.SHELLAGRAM_ANDROID_CERT_SHA256 }}
       - uses: actions/upload-artifact@v4
         with:
           name: sur-android-apk
-          path: sur/android/app/build/outputs/apk/release/*.apk
+          path: sur/dist/android/*.apk
   desktop:
     needs: bundle
     strategy:
