@@ -9,10 +9,11 @@ fn main() {
   tauri::Builder::default()
     .setup(|app| {
       let root = app.path().app_data_dir()?.join("sur");
-      let bundled: serde_json::Value = std::fs::read(
-          app.path().resource_dir()?.join("bundled/bundled-release.json"))
-        .ok().and_then(|d| serde_json::from_slice(&d).ok())
-        .unwrap_or(serde_json::json!({"releaseId":"","buildNumber":0}));
+      // Bundle identity is embedded at compile time (single-file portable:
+      // no bundled/ folder beside the exe).
+      let bundled: serde_json::Value =
+        serde_json::from_str(include_str!("../../bundled/bundled-release.json"))
+          .unwrap_or(serde_json::json!({"releaseId":"","buildNumber":0}));
       let mut s = sur::Sur::open(root,
         bundled["releaseId"].as_str().unwrap_or(""),
         bundled["buildNumber"].as_u64().unwrap_or(0));
@@ -31,8 +32,7 @@ fn main() {
           let id = st.get("provisional").and_then(|v| v.as_str())
             .or_else(|| st["current"].as_str())?;
           std::fs::read(d.join("sur/slots").join(id).join(path)).ok() })
-        .or_else(|| ctx.app_handle().path().resource_dir().ok()
-          .and_then(|d| std::fs::read(d.join("bundled").join(path)).ok()));
+        .or_else(|| ctx.app_handle().asset_resolver().get(path.to_string()).map(|a| a.bytes.to_vec()));
       match data {
         Some(d) => tauri::http::Response::builder()
           .header("Content-Type", mime(path)).body(d).unwrap(),

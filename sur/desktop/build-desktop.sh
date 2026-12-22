@@ -25,22 +25,34 @@ EXE=sur/desktop-tauri/src-tauri/target/release/shellagram-sur
 [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 ls -l "$EXE"
 case "$OS" in Linux) L=linux-x64;; Darwin) L=macos-$(uname -m);; *) L=windows-x64;; esac
-D="sur/desktop/dist/Shellagram-$L-unsigned-portable"; mkdir -p "$D"
-cp "$EXE" "$D/"; cp -R sur/desktop-tauri/bundled "$D/bundled"
-printf 'Shellagram SUR container, unsigned CI build. Universal bundle bundled/; signed updates inside container.\n' > "$D/README.txt"
-python3 -c "import shutil,sys;shutil.make_archive(sys.argv[1],'zip','sur/desktop/dist',sys.argv[2])" "$D" "$(basename $D)" || python -c "import shutil,sys;shutil.make_archive(sys.argv[1],'zip','sur/desktop/dist',sys.argv[2])" "$D" "$(basename $D)"
-rm -rf "$D"; ls -l sur/desktop/dist/
-# --- Artifact verification: green CI must mean the app is IN the zip. ---
-# Zip entry names use '/' on every OS (zipfile), Windows included.
-if python3 --version >/dev/null 2>&1; then PY=python3; else PY=python; fi
-# Git Bash (MSYS2) rewrites args starting with '/' to C:/Program Files/Git/...
-# when calling native python.exe, mangling the verify regexes on Windows.
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-"$PY" sur/tools/verify-artifact.py zip "$D.zip" \
-  --require '/shellagram-sur(\.exe)?$' \
-  --require '/bundled/index\.html$' \
-  --require '/bundled/.+\.js$' \
-  --require '/bundled/.+\.js$' \
-  --require '/bundled/bundled-release\.json$' \
-  --forbid 'server\.cjs$' \
-  --forbid '/bundled/sw\.js$'
+# Single-file portable: the web bundle is EMBEDDED in the binary
+# (tauri.conf.json frontendDist=../bundled; main.rs asset_resolver fallback),
+# so no bundled/ folder ships beside it. Diagnosis 2026-12-22: the old zip
+# held exe+bundled/ and the exe alone opened empty.
+if [ "$L" = windows-x64 ]; then
+  OUT="sur/desktop/dist/Shellagram-windows-x64-unsigned-portable.exe"
+  cp "$EXE" "$OUT"
+  # PE + size gate: MZ header, and big enough to contain the embedded bundle.
+  python3 - "$OUT" <<'PYEOF' || python - "$OUT" <<'PYEOF'
+import pathlib,sys
+p=pathlib.Path(sys.argv[1]); d=p.read_bytes()
+assert d[:2]==b'MZ', 'not a PE executable (no MZ header)'
+assert d[0x3c:0x40] and d[int.from_bytes(d[0x3c:0x40],'little'):][:4]==b'PE\0\0', 'no PE signature'
+assert len(d)>2_000_000, f'exe too small ({len(d)} bytes): bundle not embedded?'
+print(f'PE OK: {p} {len(d)} bytes, MZ+PE verified')
+PYEOF
+PYEOF
+  ls -l "$OUT"; echo "WINDOWS SINGLE EXE OK: $OUT"
+else
+  D="sur/desktop/dist/Shellagram-$L-unsigned-portable"; mkdir -p "$D"
+  cp "$EXE" "$D/shellagram-sur"
+  printf 'Shellagram SUR container, unsigned CI build. Bundle embedded in the binary; signed updates inside container.\n' > "$D/README.txt"
+  python3 -c "import shutil,sys;shutil.make_archive(sys.argv[1],'zip','sur/desktop/dist',sys.argv[2])" "$D" "$(basename $D)" || python -c "import shutil,sys;shutil.make_archive(sys.argv[1],'zip','sur/desktop/dist',sys.argv[2])" "$D" "$(basename $D)"
+  rm -rf "$D"; ls -l sur/desktop/dist/
+  export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+  if python3 --version >/dev/null 2>&1; then PY=python3; else PY=python; fi
+  "$PY" sur/tools/verify-artifact.py zip "$D.zip" \
+    --require '/shellagram-sur$' \
+    --forbid '/bundled/' \
+    --forbid 'server\.cjs$'
+fi
