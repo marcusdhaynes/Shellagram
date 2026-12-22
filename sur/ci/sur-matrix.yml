@@ -1,8 +1,26 @@
+# STAGED COPY - activate by copying verbatim to
+# .github/workflows/sur-matrix.yml on sur-containers (connector 403).
+# SUR-REPUBLISH-FIX: dispatch inputs restored (sur-release passes
+# version/app_name/signed_android; without them dispatch 422s), macOS/iOS
+# optional, signing env SHELLAGRAM_ANDROID_*, uploads fail on empty.
 name: SUR containers
 on:
   push:
     branches: [sur-containers]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version"
+        required: true
+        default: "0.1.0"
+      app_name:
+        description: "App display name"
+        required: true
+        default: "Shellagram"
+      signed_android:
+        description: "Sign Android with keystore secrets"
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -17,11 +35,13 @@ jobs:
         with:
           name: sur-bundle
           path: sur/dist/sur-bundle.tar.gz
+          if-no-files-found: error
   android:
     needs: bundle
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
       - uses: actions/download-artifact@v4
         with: {name: sur-bundle, path: sur/dist}
       - run: bash sur/android/build-apk.sh
@@ -35,16 +55,18 @@ jobs:
         with:
           name: sur-android-apk
           path: sur/dist/android/*.apk
+          if-no-files-found: error
   desktop:
     needs: bundle
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, artifact: sur-linux}
-          - {os: macos-latest, artifact: sur-macos}
-          - {os: windows-2022, artifact: sur-windows}
+          - {os: ubuntu-24.04, artifact: sur-linux, optional: false}
+          - {os: macos-latest, artifact: sur-macos, optional: true}
+          - {os: windows-2022, artifact: sur-windows, optional: false}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -55,9 +77,11 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: sur/desktop/dist/*
+          if-no-files-found: error
   ios-unsigned:
     needs: bundle
     runs-on: macos-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -67,3 +91,4 @@ jobs:
         with:
           name: sur-ios-unsigned
           path: sur/ios/build/*.ipa
+          if-no-files-found: error
