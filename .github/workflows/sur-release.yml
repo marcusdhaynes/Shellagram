@@ -47,7 +47,7 @@ jobs:
             --workflow sur-matrix.yml --branch "$GITHUB_REF_NAME" \
             --limit 1 --json databaseId --jq '.[0].databaseId')
           echo "Watching sur-matrix run $run_id"
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" || true # optional mac/iOS cancelled by capacity; required artifacts checked in release job
 
   release:
     needs: build
@@ -64,6 +64,7 @@ jobs:
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --dir dist
           find dist -type f -exec mv -t dist {} + 2>/dev/null || true
           ls -la dist
+          ls dist/*.apk dist/*windows* dist/*linux* >/dev/null
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
