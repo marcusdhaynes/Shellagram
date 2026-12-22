@@ -1,0 +1,74 @@
+# STAGED COPY — activate by copying this file to
+# .github/workflows/sur-release.yml (see sur/ci/README.md). It is inert here:
+# GitHub only runs workflows under .github/workflows/.
+#
+# Manual dispatch only. Run it from the sur-containers branch (Actions tab ->
+# "SUR release" -> Run workflow -> branch: sur-containers). Publishes a
+# GitHub Release tagged sur-v<version> with every built artifact.
+# Web + Android are required; Linux/Windows/macOS are best-effort.
+name: SUR release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (tag becomes sur-v<version>)"
+        required: true
+        default: "0.1.0"
+      app_name:
+        description: "App display name"
+        required: true
+        default: "Shellagram"
+      signed_android:
+        description: "Sign Android with keystore secrets (Pheme only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # create the release + tag
+  actions: write    # dispatch the sur-matrix workflow
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch SUR matrix build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run sur-matrix.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF_NAME" \
+            -f version="${{ inputs.version }}" \
+            -f app_name="${{ inputs.app_name }}" \
+            -f signed_android="${{ inputs.signed_android }}"
+          sleep 10
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow sur-matrix.yml --branch "$GITHUB_REF_NAME" \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          echo "Watching sur-matrix run $run_id"
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download matrix artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow sur-matrix.yml --branch "$GITHUB_REF_NAME" \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          mkdir -p dist
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --dir dist
+          find dist -type f -exec mv -t dist {} + 2>/dev/null || true
+          ls -la dist
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sur-v${{ inputs.version }}
+          name: SUR v${{ inputs.version }}
+          generate_release_notes: true
+          files: dist/*
+          fail_on_unmatched_files: true
