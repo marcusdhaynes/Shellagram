@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 set -uo pipefail
 exec > >(tee /tmp/sur-android.log) 2>&1
-set -ex
+set -e
 on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then python3 -c "import pathlib; t=pathlib.Path('/tmp/sur-android.log').read_text(errors='ignore'); i=t.find('* What went wrong:'); seg=t[i:i+1800] if i>=0 else t[-1800:]; print('::error::'+seg.replace('%','%25').replace(chr(13),'').replace(chr(10),'%0A'))"; fi; }
 trap on_exit EXIT
 cd "$(dirname "$0")/../.."
+# No previously transferable stable signing identity: the offline preview was debug-signed.
+# Do not sign/publish a generic public-web shell as the offline viewer or silently migrate its package.
+[ -n "${SHELLAGRAM_ANDROID_APPROVED_PACKAGE:-}" ] || { echo "::error::Shellagram package identity requires explicit owner approval"; exit 1; }
+[ -n "${CERT_SHA256:-}" ] || { echo "::error::Shellagram permanent certificate pin not provisioned"; exit 1; }
+grep -Fq "applicationId '${SHELLAGRAM_ANDROID_APPROVED_PACKAGE}'" sur/android/app/build.gradle || { echo "::error::Approved package does not match native manifest configuration"; exit 1; }
+ACTIVITY=sur/android/app/src/main/java/com/somniel/shellagram/MainActivity.java
+for feature in 'onShowFileChooser' 'ACTION_OPEN_DOCUMENT' 'EXTRA_LOCAL_ONLY' 'setBlockNetworkLoads(true)'; do
+  grep -Fq "$feature" "$ACTIVITY" || { echo "::error::Legacy local-only viewer parity missing: $feature"; exit 1; }
+done
+! grep -Fq 'addJavascriptInterface' "$ACTIVITY" || { echo "::error::Unapproved JavaScript bridge"; exit 1; }
+! grep -Fq 'android.permission.INTERNET' sur/android/app/src/main/AndroidManifest.xml || { echo "::error::Offline-only baseline requires no INTERNET permission"; exit 1; }
 [ -n "${JAVA_HOME_17_X64:-}" ] && export JAVA_HOME="$JAVA_HOME_17_X64" && export PATH="$JAVA_HOME/bin:$PATH"
 java -version
 mkdir -p sur/dist && tar -xzf sur/dist/sur-bundle.tar.gz -C sur/dist
