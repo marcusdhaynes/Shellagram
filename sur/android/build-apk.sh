@@ -65,8 +65,7 @@ echo "VERIFY OK: $APK identity com.somniel.shellagram.android"
 # secrets are not provisioned, CI goes red here instead of shipping an
 # uninstallable "unsigned" asset.
 TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-[ -x "$TOOLS/apksigner" ] && [ -x export KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-"$TOOLS/zipalign" ] || { echo "::error::apksigner/zipalign not found in $TOOLS"; exit 1; }
+[ -x "$TOOLS/apksigner" ] && [ -x "$TOOLS/zipalign" ] || { echo "::error::apksigner/zipalign not found in $TOOLS"; exit 1; }
 KS="${RUNNER_TEMP:-/tmp}/release.p12"
 if [ -n "${KEYSTORE_B64:-}" ]; then
   printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS"
@@ -77,6 +76,7 @@ else
   exit 1
 fi
 [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] || { echo "::error::KEYSTORE_PASSWORD/KEY_ALIAS env not mapped in workflow (see sur/ci/sur-matrix.yml)"; exit 1; }
+export KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
 "$TOOLS/zipalign" -f -p 4 "$APK" "${RUNNER_TEMP:-/tmp}/aligned.apk"
 mkdir -p sur/dist/android
 OUT="sur/dist/android/Shellagram-sur-v0.1.0-android.apk"
@@ -87,6 +87,7 @@ OUT="sur/dist/android/Shellagram-sur-v0.1.0-android.apk"
   --out "$OUT" "${RUNNER_TEMP:-/tmp}/aligned.apk"
 rm -f "$KS"
 # Verbose verify is the gate: signature schemes + cert, asserted, not eyeballed.
+"$TOOLS/zipalign" -c -p 4 "$OUT"
 "$TOOLS/apksigner" verify --verbose --print-certs "$OUT" | tee "${RUNNER_TEMP:-/tmp}/certs.txt"
 grep -q "Verified using v2 scheme.*: true" "${RUNNER_TEMP:-/tmp}/certs.txt" || { echo "::error::APK not v2-signed"; exit 1; }
 grep -q "Verified using v3 scheme.*: true" "${RUNNER_TEMP:-/tmp}/certs.txt" || { echo "::error::APK not v3-signed"; exit 1; }
