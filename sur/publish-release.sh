@@ -167,11 +167,12 @@ label_of() {
 }
 
 ext_of() { # preserve double extensions like .tar.gz
-  case "$1" in
+  local file="${1##*/}"
+  case "$file" in
     *.tar.gz) printf '.tar.gz' ;;
     *.tar.xz) printf '.tar.xz' ;;
     *.tar.bz2) printf '.tar.bz2' ;;
-    *.*) printf '.%s' "${1##*.}" ;;
+    *.*) printf '.%s' "${file##*.}" ;;
     *) printf '' ;;
   esac
 }
@@ -215,6 +216,17 @@ for entry in "${entries[@]}"; do
   echo "asset: $(basename "$dest")"
 done
 [ "${#ASSETS[@]}" -gt 0 ] || { echo "error: nothing to publish" >&2; exit 1; }
+
+# Android release gate: only a direct signed APK may be published.
+[ "$SIGNED_ANDROID" = "1" ] || { echo "error: signed_android required" >&2; exit 1; }
+have_android=0
+for dest in "${ASSETS[@]}"; do
+  case "$(basename "$dest")" in
+    *-android.apk) have_android=1 ;;
+    *-android-unsigned.apk|*-android.apk.zip|*-android.zip) echo "error: refusing unsigned/zipped Android asset" >&2; exit 1 ;;
+  esac
+done
+[ "$have_android" = "1" ] || { echo "error: direct signed APK missing" >&2; exit 1; }
 
 # --- checksums + notes --------------------------------------------------------
 (cd "$OUT_DIR" && sha256sum -- "${ASSETS[@]##*/}" > SHA256SUMS && sha256sum -c SHA256SUMS)
