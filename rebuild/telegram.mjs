@@ -1,0 +1,105 @@
+// Production adapter uses the official MTProto QR authorization flow implemented by GramJS.
+// No existing-device session import, bot-token login, phone-number authentication, or MFA bypass.
+import tg from 'teleproto';
+import sessions from 'teleproto/sessions';
+import QRCode from 'qrcode';
+import bigInt from 'big-integer';
+import {Raw} from 'teleproto/events';
+const {TelegramClient,Api,utils}=tg,{StringSession}=sessions;
+const text=v=>String(v??'');
+const date=v=>v?new Date(Number(v)*1000).toISOString():null;
+const silent={log(){},info(){},debug(){},warn(){},error(){},setLevel(){},canSend(){return false}};
+const errCode=e=>String(e?.errorMessage||'');
+const revoked=e=>['AUTH_KEY_UNREGISTERED','SESSION_REVOKED','SESSION_EXPIRED','USER_DEACTIVATED','USER_DEACTIVATED_BAN','AUTH_KEY_DUPLICATED'].includes(errCode(e));
+export class TelegramAdapter{
+ constructor({apiId,apiHash}){this.configured=Number.isSafeInteger(apiId)&&apiId>0&&/^[a-f0-9]{32}$/i.test(apiHash||'');this.apiId=apiId;this.apiHash=apiHash}
+ client(session=''){if(!this.configured)throw Error('Telegram developer credentials absent');return new TelegramClient(new StringSession(session),this.apiId,this.apiHash,{connectionRetries:2,requestRetries:1,autoReconnect:true,deviceModel:'Shellagram Server',systemVersion:'Node.js',appVersion:'1.0',baseLogger:silent})}
+ async authorize({signal,onQR,onPassword,onPendingSession=()=>{}}){
+  const client=this.client();let authorized=false,latestExpiry=Date.now()+30000,wake=()=>{};
+  const raw=new Raw({});const update=u=>{if(u instanceof Api.UpdateLoginToken)wake()};
+  const stop=()=>wake();signal.addEventListener('abort',stop,{once:true});
+  const wait=ms=>new Promise(resolve=>{let timer;const done=()=>{clearTimeout(timer);wake=()=>{};resolve()};wake=done;timer=setTimeout(done,ms);if(signal.aborted)done()});
+  const remember=()=>onPendingSession(client.session.save(),latestExpiry);
+  try{
+   await client.connect();client.addEventHandler(update,raw);await remember();
+   let user;
+   while(!signal.aborted){
+    let result;
+    try{
+     result=await client.invoke(new Api.auth.ExportLoginToken({apiId:this.apiId,apiHash:this.apiHash,exceptIds:[]}));
+     if(result instanceof Api.auth.LoginTokenMigrateTo){
+      // Persist the new client key before authorizing in the redirected DC.
+      await client._switchDC(result.dcId);await remember();
+      result=await client.invoke(new Api.auth.ImportLoginToken({token:result.token}));
+     }
+    }catch(e){
+     if(errCode(e)!=='SESSION_PASSWORD_NEEDED')throw e;
+     await remember();
+     user=await client.signInWithPassword({apiId:this.apiId,apiHash:this.apiHash},{password:async()=>{if(signal.aborted)throw Error('Cancelled');return onPassword()},onError:async()=>true});break;
+    }
+    if(result instanceof Api.auth.LoginTokenSuccess&&result.authorization instanceof Api.auth.Authorization){user=result.authorization.user;break}
+    if(!(result instanceof Api.auth.LoginToken))throw Error('Official Telegram login returned unexpected state');
+    latestExpiry=Number(result.expires)*1000;await remember();
+    if(signal.aborted)break;
+    await onQR(await QRCode.toDataURL('tg://login?token='+result.token.toString('base64url'),{width:280,margin:2}),latestExpiry,client.session.save());
+    // Wait for Telegram's UpdateLoginToken or the expiration of the displayed
+    // QR. Never silently authorize or request a phone/device credential.
+    await wait(Math.max(250,Math.min(30000,latestExpiry-Date.now())));
+   }
+   if(!user||user.bot)throw Error('Authorization cancelled or unavailable');
+   authorized=true;return {session:client.session.save(),account:{id:text(user.id),name:[user.firstName,user.lastName].filter(Boolean).join(' ')||'Telegram account'}};
+  }finally{
+    signal.removeEventListener('abort',stop);try{client.removeEventHandler(update,raw)}catch{}
+    if(!authorized){try{await client.invoke(new Api.updates.GetState());await client.invoke(new Api.auth.LogOut({}))}catch{/* durable pending cleanup retries after QR expiry */}}
+    await client.disconnect().catch(()=>{})
+  }
+ }
+ async withClient(session,callback){const client=this.client(session);try{await client.connect();await client.invoke(new Api.updates.GetState());return await callback(client)}catch(e){if(revoked(e))throw Object.assign(Error('Telegram authorization expired'),{status:409,expired:true});throw e}finally{await client.disconnect().catch(()=>{})}}
+ async cleanupPending(session){const c=this.client(session);try{await c.connect();await c.invoke(new Api.updates.GetState());await c.invoke(new Api.auth.LogOut({}))}catch(e){if(!revoked(e)&&errCode(e)!=='AUTH_KEY_UNREGISTERED')throw e}finally{await c.disconnect().catch(()=>{})}}
+ async disconnect(session){return this.withClient(session,c=>c.invoke(new Api.auth.LogOut({})))}
+ dialog(d){
+  const e=d.entity;
+  // InputPeer objects are retained only in server-side opaque handles.
+  return {ref:d.inputEntity,title:d.title||'Saved Messages',kind:e?.self?'saved':d.isUser?'private':d.isChannel&&!e?.megagroup?'channel':'group',unread:d.unreadCount||0,preview:text(d.message?.message).slice(0,250),date:date(d.date),protected:!!e?.noforwards}
+ }
+ async dialogs(c,{offset=0,limit=30}){
+  const opts={limit:limit+1,...(offset&&typeof offset==='object'?{offsetDate:offset.date,offsetId:offset.id,offsetPeer:offset.peer,ignorePinned:true}:{})};
+  const ds=await c.getDialogs(opts);const selected=ds.slice(0,limit),last=selected.at(-1);
+  return {items:selected.map(d=>this.dialog(d)),next:ds.length>limit&&last?{date:last.date,id:last.message.id,peer:last.inputEntity}:null}
+ }
+ message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
+  if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':'document'}
+  return {ref:m.id,text:text(m.message),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,ref:m.id}:undefined}
+ }
+ async messages(c,d,{offset=0,limit=30,q=''}){const opts={limit:limit+1,offsetId:offset};if(q)opts.search=q;const ms=await c.getMessages(d.ref,opts);const items=ms.slice(0,limit).map(m=>this.message(m,d));if(!offset&&!q&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}}
+ async search(c,{q,offset=0,limit=30,kind}){
+  const filtros={photo:Api.InputMessagesFilterPhotos,video:Api.InputMessagesFilterVideo,audio:Api.InputMessagesFilterMusic,voice:Api.InputMessagesFilterVoice,document:Api.InputMessagesFilterDocument,all:Api.InputMessagesFilterEmpty};
+  const filter=new (filtros[kind]||Api.InputMessagesFilterEmpty)();
+  const r=await c.invoke(new Api.messages.SearchGlobal({q:q||'',filter,minDate:0,maxDate:0,offsetRate:offset?.rate||0,offsetPeer:offset?.peer||new Api.InputPeerEmpty(),offsetId:offset?.id||0,limit}));
+  const entities=new Map([...(r.users||[]),...(r.chats||[])].map(e=>[utils.getPeerId(e),e]));
+  const items=[];let last=null;
+  for(const m of r.messages||[]){
+    if(!m.peerId)continue;const e=entities.get(utils.getPeerId(m.peerId));if(!e)continue;
+    let ref;try{ref=utils.getInputPeer(e)}catch{continue}
+    last={peer:ref,id:m.id,rate:r.nextRate||0};
+    const d={ref,title:e.self?'Saved Messages':utils.getDisplayName(e),kind:e.self?'saved':e instanceof Api.User?'private':e.megagroup||e instanceof Api.Chat?'group':'channel',protected:!!e.noforwards};
+    const x=this.message(m,d);if(kind&&(!x.media||(kind!=='all'&&x.media.kind!==kind)))continue;
+    items.push({...x,dialog:d});
+  }
+  // Telegram controls the cursor. Even a page with no media may have a next
+  // cursor: the UI can ask for the next page rather than scanning unboundedly.
+  return {items,next:last&&r.messages.length>=limit&&r.nextRate!=null?last:null}
+ }
+ async media(c,d,id){
+  const fresh=await c.getEntity(d.ref); const m=(await c.getMessages(d.ref,{ids:[id]}))[0];if(!m)return null;
+  const x=this.message(m,{...d,protected:!!fresh.noforwards});if(!x.media||x.media.protected)return null;
+  const info=utils.getFileInfo(m.media),size=Number(info.size);
+  if(!Number.isSafeInteger(size)||size<1||size>4*1024**3)throw Object.assign(Error('Unsupported or oversized attachment'),{status:413});
+  return {...x.media,size,stream:async function*(start,end){
+    const chunkSize=256*1024;let remaining=end-start+1;
+    const iter=c.iterDownload(m,{offset:bigInt(start),requestSize:chunkSize,limit:remaining,dcId:info.dcId});
+    try{for await(const chunk of iter){if(!Buffer.isBuffer(chunk)||!chunk.length)break;const slice=chunk.subarray(0,remaining);remaining-=slice.length;yield slice;if(!remaining)break}if(remaining)throw Error('Incomplete media stream')}finally{await iter.return?.().catch(()=>{})}
+  }};
+
+ }
+}

@@ -1,0 +1,46 @@
+name: shellagram-v2
+services:
+  shellagram:
+    build:
+      context: ..
+    restart: unless-stopped
+    env_file: ./.env.runtime
+    environment:
+      PORT: "3000"
+      DB_PATH: /data/shellagram.sqlite
+      PUBLIC_DIR: /app/public
+      AUTH_MODULE: ./somniel-auth.mjs
+    volumes:
+      - shellagram_data:/data
+    expose:
+      - "3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 700m
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/api/me').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  gateway:
+    # Supply a verified official Caddy image digest before deployment, not a floating tag.
+    image: "${CADDY_IMAGE:?Set a verified official Caddy image digest}"
+    restart: unless-stopped
+    environment:
+      SHELLAGRAM_HOST: "${SHELLAGRAM_HOST:?Set the dedicated Shellagram domain}"
+    ports: ["80:80","443:443","443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt: [no-new-privileges:true]
+    mem_limit: 160m
+volumes:
+  shellagram_data:
+    name: shellagram-v2-private-data
+  caddy_data:
+  caddy_config:

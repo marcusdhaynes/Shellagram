@@ -1,0 +1,34 @@
+name: Shellagram rebuild qualification
+on:
+  push:
+    branches: [shellagram-rebuild-v2]
+    paths:
+      - 'rebuild/**'
+      - '.github/workflows/shellagram-rebuild-qualification.yml'
+  pull_request:
+    paths:
+      - 'rebuild/**'
+      - '.github/workflows/shellagram-rebuild-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-security:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rebuild
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      - name: Qualification limits
+        run: echo "Synthetic test accounts only; no real Telegram or tablet acceptance tested" >> "$GITHUB_STEP_SUMMARY"

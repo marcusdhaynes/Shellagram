@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {createServer,Store} from '../server.mjs';
+const origin='https://shellagram.example';
+const sleep=t=>new Promise(r=>setTimeout(r,t));
+function mock(){let revoked=[];return {
+ configured:true,revoked,
+ async authorize({signal,onQR,onPassword}){onQR('data:image/png;base64,synthetic',Date.now()+30000);await sleep(10);if(signal.aborted)throw Error('cancel');const pw=await onPassword();assert.equal(pw,'synthetic-password');return {session:'SYNTHETIC-SECRET-SESSION',account:{id:'100',name:'Test user'}}},
+ async withClient(session,fn){assert.equal(session,'SYNTHETIC-SECRET-SESSION');return fn({})},
+ async dialogs(){return {items:[{ref:'private-internal',title:'A',kind:'private',unread:2,preview:'hey'}],next:null}},
+ async messages(){return {items:[{ref:9,text:'hello',media:{ref:9,kind:'photo',mime:'image/jpeg',name:'p.jpg',protected:false}},{ref:10,text:'protected',media:{ref:10,kind:'photo',mime:'image/jpeg',protected:true}}],next:null}},
+ async search(){return {items:[],next:null}},
+ async media(c,d,id){if(id===10)return null;return {kind:'photo',name:'p.jpg',mime:'image/jpeg',size:4,stream:async function*(start,end){yield Buffer.from('jpeg').subarray(start,end+1)},protected:false}},
+ async disconnect(s){revoked.push(s)}
+}}
+async function fixture(store,telegram,op={}){
+ const s=createServer({store,telegram,origin,allowHttpForTests:true,flowTtlMs:3000,...op,authHandler:({request,response,url,issueSession})=>{const id=url.searchParams.get('test');issueSession({id,name:id,telegramId:id==='alice'?'100':'200'});response.writeHead(204);response.end()}});
+ await new Promise(r=>s.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+s.address().port;
+ async function request(path,{cookie,csrf,method='GET',data,site=origin,range}={}){const h={origin:site};if(range)h.range=range;if(cookie)h.cookie=cookie;if(csrf)h['x-csrf-token']=csrf;if(data!==undefined)h['content-type']='application/json';const r=await fetch(base+path,{method,headers:h,body:data===undefined?undefined:JSON.stringify(data),redirect:'manual'});return {status:r.status,h:r.headers,data:r.headers.get('content-type')?.includes('application/json')?await r.json():await r.text()}}
+ async function sign(id){const r=await request('/api/login?test='+id);assert.equal(r.status,204);assert.match(r.h.get('set-cookie'),/HttpOnly; SameSite=Lax/);const cookie=r.h.get('set-cookie').split(';')[0],me=await request('/api/me',{cookie});return {cookie,csrf:me.data.csrf}}
+ async function connect(auth){const r=await request('/api/telegram/connect',{...auth,method:'POST',data:{consent:true}});assert.equal(r.status,202);const path='/api/telegram/connect/'+r.data.flowId;await sleep(25);assert.equal((await request(path,auth)).data.state,'password');await request(path+'/password',{...auth,method:'POST',data:{password:'synthetic-password'}});await sleep(25);return {path,result:await request(path,auth)}}
+ return {s,request,sign,connect,close:()=>new Promise(r=>s.close(r))};
+}
+test('secure server cross-device, account boundaries, consent, CSRF, protected media, restart and revocation',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'shellagram-test-')),file=join(dir,'sessions.db'),key=randomBytes(32),adapter=mock();let store=new Store(file,key),f=await fixture(store,adapter);
+ try{
+ const a=await f.sign('alice'),b=await f.sign('bob'),a2=await f.sign('alice');
+ assert.equal((await f.request('/api/dialogs')).status,401);
+ assert.equal((await f.request('/api/telegram/connect',{cookie:a.cookie,method:'POST',data:{consent:true}})).status,403);
+ assert.equal((await f.request('/api/telegram/connect',{...a,method:'POST',site:'https://evil.example',data:{consent:true}})).status,403);
+ assert.equal((await f.request('/api/telegram/connect',{...a,method:'POST',data:{consent:false}})).status,400);
+ const ac=await f.connect(a);assert.equal(ac.result.data.state,'connected');
+ assert.equal((await f.request(ac.path,b)).status,404);
+ assert.equal((await f.request('/api/me',a2)).data.telegram.connected,true);
+ assert.equal((await f.request('/api/me',b)).data.telegram.connected,false);
+ const ds=await f.request('/api/dialogs',a),did=ds.data.items[0].id;
+ assert.equal((await f.request('/api/dialogs/'+did+'/messages',b)).status,404);
+ const ms=await f.request('/api/dialogs/'+did+'/messages',a2);assert.equal(ms.data.items[0].text,'hello');
+ assert.equal(ms.data.items[1].media.downloadUrl,undefined);
+ assert.equal((await f.request('/api/media/'+ms.data.items[1].id,a)).status,404);
+ assert.equal((await f.request(ms.data.items[0].media.downloadUrl,b)).status,404);
+ assert.equal((await f.request(ms.data.items[0].media.downloadUrl,a2)).data,'jpeg');const part=await f.request(ms.data.items[0].media.downloadUrl,{...a2,range:'bytes=1-2'});assert.equal(part.status,206);assert.equal(part.data,'pe');assert.equal(part.h.get('content-range'),'bytes 1-2/4');assert.equal((await f.request(ms.data.items[0].media.downloadUrl,{...a2,range:'bytes=5-7'})).status,416);
+ const bc=await f.connect(b);assert.equal(bc.result.status,409);assert.equal((await f.request('/api/me',b)).data.telegram.connected,false);
+ assert.ok(adapter.revoked.includes('SYNTHETIC-SECRET-SESSION'));
+ await f.close();store.close();
+ assert.equal(readFileSync(file).includes(Buffer.from('SYNTHETIC-SECRET-SESSION')),false);
+ store=new Store(file,key);f=await fixture(store,adapter);
+ assert.equal((await f.request('/api/me',a2)).data.telegram.connected,true);
+ assert.equal((await f.request('/api/telegram/disconnect',{...a2,method:'POST'})).status,200);
+ assert.equal((await f.request('/api/me',a)).data.telegram.connected,false);
+ assert.equal((await f.request('/api/logout',{...a,method:'POST'})).status,200);
+ assert.equal((await f.request('/api/me',a)).data.user,null);
+ } finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
+});
+test('QR expiry and cancellation, no cross-account flow access',async()=>{const store=new Store(':memory:',randomBytes(32)),f=await fixture(store,mock(),{flowTtlMs:50});try{const a=await f.sign('alice'),b=await f.sign('bob');const start=await f.request('/api/telegram/connect',{...a,method:'POST',data:{consent:true}});const path='/api/telegram/connect/'+start.data.flowId;assert.equal((await f.request(path,b)).status,404);await sleep(70);assert.equal((await f.request(path,a)).status,404);assert.equal((await f.request('/api/me',a)).data.telegram.connected,false)}finally{await f.close();store.close()}});
+
+test('pending QR is browser-bound, logout cancels, late authorization is revoked and never promoted',async()=>{
+ const store=new Store(':memory:',randomBytes(32)),adapter=mock();let late,seenAbort=false;
+ adapter.authorize=async ({signal,onQR,onPendingSession})=>{signal.addEventListener('abort',()=>seenAbort=true);onPendingSession('PENDING-SYNTHETIC-AUTH-KEY',Date.now()+40);onQR('data:image/png;base64,synthetic',Date.now()+40,'PENDING-SYNTHETIC-AUTH-KEY');return new Promise(r=>late=r)};
+ const f=await fixture(store,adapter);try{
+ const a=await f.sign('alice'),other=await f.sign('alice'),start=await f.request('/api/telegram/connect',{...a,method:'POST',data:{consent:true}}),path='/api/telegram/connect/'+start.data.flowId;
+ assert.equal((await f.request(path,other)).status,404);assert.equal((await f.request('/api/telegram/connect',{...other,method:'POST',data:{consent:true}})).status,409);
+ assert.equal((await f.request('/api/logout',{...a,method:'POST'})).status,200);assert.equal(seenAbort,true);
+ late({session:'LATE-ACCEPTED-SESSION',account:{id:'100',name:'Alice'}});await sleep(20);
+ assert.ok(adapter.revoked.includes('LATE-ACCEPTED-SESSION'));assert.equal((await f.request('/api/me',other)).data.telegram.connected,false);
+ assert.equal(store.db.prepare('SELECT count(*) n FROM pending_telegram').get().n,0);
+ }finally{await f.close();store.close()}
+});
+test('encrypted orphan cleanup is recovered after backend restart',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'shellagram-pending-')),file=join(dir,'sessions.db'),key=randomBytes(32);
+ let store=new Store(file,key);store.pendingSet('synthetic-flow',{uid:'alice',session:'PENDING-SECRET-KEY'},Date.now()-1000);store.close();
+ assert.equal(readFileSync(file).includes(Buffer.from('PENDING-SECRET-KEY')),false);
+ store=new Store(file,key);const adapter=mock();adapter.cleanupPending=async s=>adapter.revoked.push(s);const f=await fixture(store,adapter);
+ try{await sleep(1100);assert.deepEqual(adapter.revoked,['PENDING-SECRET-KEY']);assert.equal(store.pendingDue().length,0)}finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
+});

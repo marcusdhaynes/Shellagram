@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Shellagram</title><link rel="stylesheet" href="./style.css"><script type="module" src="./app.js"></script></head>
+<body>
+<header class="masthead"><div class="brand"><span class="brandmark" aria-hidden="true">◈</span><strong>Shellagram</strong></div><p class="connection" id="connection" role="status">Checking connection…</p><button id="settings" class="quiet" type="button" hidden>Account</button></header>
+<main>
+<section id="welcome" class="welcome">
+  <div class="panel"><span class="eyebrow">YOUR CLOUD LIBRARY</span><h1>Telegram, on your devices.</h1><p>Browse your conversations and files through your Somniel account. Connect Telegram only through its official authorization process.</p><button id="sign-in" type="button" hidden>Sign in with Somniel</button>
+    <section id="connect" hidden><h2>Connect your Telegram account</h2><p>Shellagram will be able to retrieve your authorized Telegram cloud conversations and files, even when this computer is off. You can revoke access at any time from Telegram's Devices settings.</p><label class="consent"><input type="checkbox" id="consent"> I authorize Shellagram to access my Telegram cloud account.</label><button id="start-connect" type="button" disabled>Connect Telegram</button></section>
+    <section id="flow" hidden aria-live="polite"><h2 id="flow-heading">Connect using Telegram</h2><p id="flow-state"></p><img id="qr" alt="Scan this authorization QR code using Telegram on a trusted device" hidden><form id="password-form" hidden><label for="password">Telegram two-step verification password</label><input id="password" type="password" autocomplete="off" maxlength="1024" required><button type="submit">Verify</button></form><button id="cancel" type="button" class="quiet">Cancel connection</button></section>
+    <p id="welcome-error" role="alert"></p>
+  </div>
+</section>
+<section id="workspace" class="workspace" hidden>
+ <aside class="sidebar" aria-label="Conversation list"><nav class="switcher" aria-label="Sections"><button id="chats-tab" type="button" aria-pressed="true">Chats</button><button id="files-tab" type="button" aria-pressed="false">Files</button><button id="search-tab" type="button" aria-pressed="false">Search</button></nav><div class="side-content" id="sidebar-content"><label class="sr-only" for="dialog-filter">Filter conversations</label><input id="dialog-filter" placeholder="Filter conversations" type="search" autocomplete="off"><div id="dialogs" role="list"></div><button id="more-dialogs" class="quiet load" type="button" hidden>Load more conversations</button></div></aside>
+ <section class="content" aria-labelledby="content-title"><header class="content-header"><button id="back" type="button" class="quiet back" aria-label="Return to conversation list">←</button><div><h1 id="content-title">Your conversations</h1><p id="content-subtitle">Select a conversation to open its cloud history.</p></div></header>
+ <form id="search-form" class="toolbar" hidden><label class="sr-only" for="query">Search messages</label><input id="query" type="search" placeholder="Search cloud messages" maxlength="256" required><button type="submit">Search</button></form>
+ <form id="file-form" class="toolbar" hidden><label for="file-kind">File type</label><select id="file-kind"><option value="">All files</option><option value="photo">Photos</option><option value="video">Videos</option><option value="audio">Audio</option><option value="voice">Voice messages</option><option value="document">Documents</option><option value="other">Other</option></select></form>
+ <div id="notice" class="notice" role="status" aria-live="polite"></div><div id="results" class="results" role="list"></div><button id="more-results" type="button" class="quiet load" hidden>Load more</button>
+ </section>
+</section>
+</main>
+<dialog id="account-dialog"><h2>Account and access</h2><p id="account-name"></p><p>Connected Telegram cloud data is available to this authenticated Somniel account. Secret Chats are device-specific and unavailable here. Protected and self-destructing media cannot be retrieved.</p><p id="disconnect-error" role="alert"></p><form method="dialog" class="actions"><button type="button" id="disconnect" class="danger">Disconnect Telegram</button><button value="close" class="quiet">Close</button></form></dialog>
+<footer>Shellagram · Independent Telegram client · Your Somniel account</footer>
+</body></html>

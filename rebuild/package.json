@@ -1,0 +1,22 @@
+{
+  "name": "shellagram-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser-smoke.cjs"
+  },
+  "dependencies": {
+    "big-integer": "1.6.52",
+    "qrcode": "1.5.4",
+    "teleproto": "1.237.1"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
