@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - run: node --check public/app.js
-      - run: node --test
+      - run: npm test
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         id: pages-upload

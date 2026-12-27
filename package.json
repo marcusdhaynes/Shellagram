@@ -5,7 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs test/production/*.test.mjs",
     "check": "node --check public/app.js && node --check supabase/functions/shellagram-auth/security.mjs && node --check supabase/functions/shellagram-auth/handler.mjs && node --check test/production/security.test.mjs && node --check test/production/handler.test.mjs"
   }
 }
