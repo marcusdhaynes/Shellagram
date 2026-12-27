@@ -20,7 +20,13 @@ function fixture({user=verified,allowEmailLogin=false,policy={schemaVersion:1,di
 }
 test('canonical Telegram identity ID comes only from verified provider identity; not user metadata or opaque sub',()=>{
  assert.deepEqual(verifiedSomnielUser({...verified,user_metadata:{telegram_id:999}}),{id:uid,name:'example',telegramId:'123456789'});
- assert.throws(()=>verifiedSomnielUser({...verified,identities:[{provider:'custom:telegram',identity_data:{sub:'123456789'}}]}));
+ const oidcOnly={...verified,identities:[{provider:'custom:telegram',provider_id:'1234123412341234123',identity_data:{sub:'1234123412341234123'}}]};
+ assert.deepEqual(verifiedSomnielUser(oidcOnly),{id:uid,name:'example'},'OIDC subject is not a messaging-account ID');
+ assert.deepEqual(verifiedSomnielUser({...oidcOnly,user_metadata:{telegram_id:999,id:999}}),{id:uid,name:'example'});
+ assert.throws(()=>verifiedSomnielUser({...verified,identities:[{provider:'custom:telegram',provider_id:'wrong',identity_data:{sub:'123456789'}}]}));
+ assert.throws(()=>verifiedSomnielUser({...verified,identities:[{provider:'custom:telegram',identity_data:{id:'invalid',sub:'123456789'}}]}));
+ assert.throws(()=>verifiedSomnielUser({...verified,identities:[{provider:'telegram',identity_data:{sub:'123456789'}}]}));
+ assert.throws(()=>verifiedSomnielUser({...verified,identities:[...oidcOnly.identities,...verified.identities]}));
  assert.throws(()=>verifiedSomnielUser({...verified,is_anonymous:true}));
  assert.deepEqual(verifiedSomnielUser({...verified,identities:[],user_metadata:{telegram_id:999}}),{id:uid,name:'example'});
 });
@@ -28,7 +34,7 @@ test('server-bound OAuth PKCE and callback single-use, same authenticated user, 
  const f=fixture();const session=await f.entry();assert.equal(session.providers['custom:telegram'],true);
  const start=await f.call('/auth/start',{method:'POST',body:{provider:'custom:telegram'},...session});
  const redirect=new URL(payload(start).redirect);assert.equal(redirect.origin,'https://tbrqqjrzknhdnwcpkqro.supabase.co');
- assert.equal(redirect.searchParams.get('code_challenge_method'),'s256');assert.match(redirect.searchParams.get('code_challenge'),/^[A-Za-z0-9_-]{43}$/);
+ assert.equal(redirect.searchParams.get('code_challenge_method'),'s256');assert.equal(redirect.searchParams.get('scopes'),'openid profile');assert.match(redirect.searchParams.get('code_challenge'),/^[A-Za-z0-9_-]{43}$/);
  const cb=new URL(redirect.searchParams.get('redirect_to'));cb.searchParams.set('code','test-authorization-code');
  const wrong=await f.call(cb.pathname+cb.search);assert.equal(wrong.res.status,403);
  const success=await f.call(cb.pathname+cb.search,{cookie:session.cookie});assert.equal(success.res.status,303);assert.equal(success.res.getHeader('location'),'/');assert.equal(f.issued.length,1);assert.equal(f.issued[0].telegramId,'123456789');assert.ok(!success.res.body.includes('opaque-server-token'));
@@ -57,4 +63,11 @@ test('duplicate or invalid provider policy fails closed',async()=>{
 
 test('email sign-in remains disabled unless explicitly supported by canonical policy',async()=>{
  const f=fixture();const s=await f.entry();const r=await f.call('/auth/password',{method:'POST',body:{email:'example@test.invalid',password:'synthetic-test-password'},...s});assert.equal(r.res.status,403);assert.equal(f.issued.length,0);
+});
+
+test('real-shaped Telegram OIDC-only subject completes Somniel login without assuming an MTProto account id',async()=>{
+ const f=fixture({user:{...verified,identities:[{provider:'custom:telegram',provider_id:'1234123412341234123',identity_data:{sub:'1234123412341234123'}}]}});const session=await f.entry();const start=await f.call('/auth/start',{method:'POST',body:{provider:'custom:telegram'},...session});const cb=new URL(new URL(payload(start).redirect).searchParams.get('redirect_to'));cb.searchParams.set('code','test-authorization-code');const success=await f.call(cb.pathname+cb.search,{cookie:session.cookie});assert.equal(success.res.status,303);assert.equal(success.res.getHeader('location'),'/');assert.deepEqual(f.issued,[{id:uid,name:'example'}]);
+});
+test('failed verified identity returns safe recovery page redirect and consumes the callback',async()=>{
+ const f=fixture({user:{...verified,identities:[{provider:'custom:telegram',provider_id:'mismatch',identity_data:{sub:'123456789'}}]}});const session=await f.entry();const start=await f.call('/auth/start',{method:'POST',body:{provider:'custom:telegram'},...session});const cb=new URL(new URL(payload(start).redirect).searchParams.get('redirect_to'));cb.searchParams.set('code','test-authorization-code');const failed=await f.call(cb.pathname+cb.search,{cookie:session.cookie});assert.equal(failed.res.status,303);assert.equal(failed.res.getHeader('location'),'/auth/login?retry=1');assert.equal(f.issued.length,0);assert.equal((await f.call(cb.pathname+cb.search,{cookie:session.cookie})).res.status,403);assert.ok(!failed.res.body.includes('test-authorization-code'));
 });

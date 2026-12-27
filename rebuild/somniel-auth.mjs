@@ -21,9 +21,24 @@ function numericId(x){if(typeof x==='number'&&Number.isSafeInteger(x)&&x>0)retur
 export function verifiedSomnielUser(user){
  if(!user||!uuid.test(user.id)||user.is_anonymous===true||user.role!=='authenticated')throw Error('Verified Somniel account required');
  const linked=(Array.isArray(user.identities)?user.identities:[]).filter(x=>x?.provider==='custom:telegram'||x?.provider==='telegram');
- const ids=linked.map(x=>numericId(x.identity_data?.id));
- if(linked.length&&(ids.some(x=>!x)||new Set(ids).size!==1))throw Error('Telegram identity needs verification');
- return {id:user.id.toLowerCase(),name:safeName(user),...(ids.length?{telegramId:ids[0]}:{})};
+ // Telegram OIDC openid returns a stable subject, not necessarily its MTProto user id.
+ // Supabase's verified /user response establishes the Somniel UUID. Never convert
+ // a subject or provider_id into a messaging account id. If profile id is absent,
+ // the user can sign in, then make an independent, explicitly approved QR connection.
+ const ids=linked.map(x=>{
+  const claims=x.identity_data;
+  if(!claims||typeof claims!=='object'||Array.isArray(claims))throw Error('Telegram identity needs verification');
+  const hasId=Object.hasOwn(claims,'id');const id=hasId?numericId(claims.id):null;
+  if(hasId&&!id)throw Error('Telegram identity needs verification');
+  const subject=claims.sub;
+  if(x.provider==='custom:telegram'){
+   if(typeof subject!=='string'||!subject||subject.length>255||/[\u0000-\u0020\u007f]/.test(subject))throw Error('Telegram identity needs verification');
+   if(x.provider_id!=null&&String(x.provider_id)!==subject)throw Error('Telegram identity needs verification');
+  }else if(!id)throw Error('Telegram identity needs verification');
+  return id;
+ });
+ if(ids.length>1&&(ids.some(x=>!x)||new Set(ids).size!==1))throw Error('Telegram identity needs verification');
+ return {id:user.id.toLowerCase(),name:safeName(user),...(ids[0]?{telegramId:ids[0]}:{})};
 }
 export async function getSomnielProviders(fetcher=fetch){
  try{
@@ -47,7 +62,7 @@ try{
  const data=await fetch('/auth/options',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Login unavailable');return r.json()});
  let busy=false,signup=false;
  const display=(isSignup)=>{signup=isSignup;e.showLogin.setAttribute('aria-pressed',String(!signup));e.showSignup.setAttribute('aria-pressed',String(signup));e.authTitle.textContent=signup?'Create your account':'Welcome Back';e.authSubtitle.textContent=signup?'Use your Somniel account on all your devices.':'Sign in to Shellagram.';for(const x of [e.signupNameRow,e.signupEmailRow,e.signupPasswordRow,e.accountSignup])x.hidden=!signup;e.accountLogin.hidden=signup;e.accountPassword.autocomplete=signup?'new-password':'current-password';e.confirmEmail.required=signup;e.confirmPassword.required=signup;};
- display(false);applyProviderAvailability(root,data.providers,false);status.textContent='Telegram messaging access requires a separate, explicitly approved connection.';
+ display(false);applyProviderAvailability(root,data.providers,false);status.textContent=(new URL(location.href).searchParams.has('retry')?'Sign-in did not complete. Please try again. ':'')+'No installed Telegram Desktop is required. Sign in below (Google is also supported), then connect your chosen Telegram account by scanning its QR code from an already signed-in Telegram mobile app.';
  e.showLogin.addEventListener('click',()=>display(false));e.showSignup.addEventListener('click',()=>display(true));
  e.togglePassword.addEventListener('click',()=>{const isHidden=e.accountPassword.type==='password';e.accountPassword.type=isHidden?'text':'password';e.togglePassword.textContent=isHidden?'Hide':'Show';e.togglePassword.setAttribute('aria-label',isHidden?'Hide password':'Show password');});
  // The app issues an opaque server cookie; no identity token or Telegram key is ever stored in the browser.
@@ -84,8 +99,20 @@ export function createSomnielAuthHandler({origin,fetcher=fetch,now=Date.now,allo
     const codes=url.searchParams.getAll('code');
     if(codes.length!==1||!secureEqual(f.state,callback[1])||!f.verifier||codes[0].length>4096||!codes[0])return response(res,403,{error:'Invalid or expired authentication callback.'});
     const verifier=f.verifier;delete f.verifier;delete f.state;
-    const user=await verifyToken(await tokenRequest('/auth/v1/token?grant_type=pkce',{auth_code:codes[0],code_verifier:verifier}));
-    finish(req,res,user,issueSession);res.writeHead(303,{Location:'/', 'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();return;
+    // Consume the flow before exchange (one attempt only). Error responses never
+    // expose authorization codes, tokens, or provider identity fields.
+    let stage='token_exchange';
+    try{
+     const data=await tokenRequest('/auth/v1/token?grant_type=pkce',{auth_code:codes[0],code_verifier:verifier});
+     stage='verified_identity';const user=await verifyToken(data);
+     stage='session_issue';finish(req,res,user,issueSession);res.writeHead(303,{Location:'/', 'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();return;
+    }catch{
+     const key=cookieValue(req);if(key)flows.delete(hash(key));writeCookie(res,'',0);
+     console.warn('Shellagram OAuth callback failed:',stage);
+     // Return a human-readable, same-origin recovery page, never raw JSON or an
+     // untrusted upstream error. A fresh login creates a fresh state and verifier.
+     res.writeHead(303,{Location:'/auth/login?retry=1','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();return;
+    }
    }
    if(req.method!=='POST'||req.headers.origin!==origin||!secureEqual(req.headers['x-login-csrf'],f.csrf)||!limit('flow:'+f.csrf,10))return response(res,403,{error:'Invalid or expired login request.'});
    const data=await jsonBody(req);
@@ -94,7 +121,7 @@ export function createSomnielAuthHandler({origin,fetcher=fetch,now=Date.now,allo
     f.state=random();f.verifier=random();const cb=new URL('/auth/callback/'+f.state,origin);
     const target=new URL(PROJECT+'/auth/v1/authorize');
     for(const [k,v] of Object.entries({provider:data.provider,redirect_to:cb.href,code_challenge:hash(f.verifier),code_challenge_method:'s256'}))target.searchParams.set(k,v);
-    if(data.provider==='google')target.searchParams.set('scopes','openid');if(data.provider==='github')target.searchParams.set('scopes','user:email');
+    if(data.provider==='custom:telegram')target.searchParams.set('scopes','openid profile');if(data.provider==='google')target.searchParams.set('scopes','openid');if(data.provider==='github')target.searchParams.set('scopes','user:email');
     return response(res,200,{redirect:target.href});
    }
    if(path==='/auth/password'){

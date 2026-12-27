@@ -7,9 +7,11 @@ import {createServer,Store} from '../server.mjs';
 import {createSomnielAuthHandler} from '../somniel-auth.mjs';
 const origin='https://shellagram.example';
 const uid='12345678-abcd-1234-abcd-1234567890ab';
-const user={id:uid,role:'authenticated',is_anonymous:false,email:'example@test.invalid',identities:[{provider:'custom:telegram',identity_data:{id:'123'}}]};
+const baseUser={id:uid,role:'authenticated',is_anonymous:false,email:'example@test.invalid'};
+for(const [label,identity_data] of [['profile ID',{id:'123',sub:'1234123412341234123'}],['OIDC-only subject',{sub:'1234123412341234123'}]]){
+const user={...baseUser,identities:[{provider:'custom:telegram',provider_id:identity_data.sub,identity_data}]};
 const fetcher=async (url,opts)=>{if(url.includes('/settings'))return Response.json({external:{}});if(url.includes('provider-availability.json'))return Response.json({schemaVersion:1,disabled:[],enabledCustom:['custom:telegram']});if(url.includes('/token?'))return Response.json({access_token:'synthetic-identity-token'});if(url.endsWith('/auth/v1/user'))return Response.json(user);throw Error('Unexpected upstream');};
-test('canonical BFF issues secure local application session, preserves login-cookie clearing, requires CSRF for logout',async()=>{
+test('canonical BFF ('+label+') issues secure local application session, preserves login-cookie clearing, requires CSRF for logout',async()=>{
  const store=new Store(':memory:',randomBytes(32));
  const server=createServer({store,telegram:{configured:false},origin,allowHttpForTests:true,authHandler:createSomnielAuthHandler({origin,fetcher})});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;let jar=new Map();
@@ -28,3 +30,4 @@ test('canonical BFF issues secure local application session, preserves login-coo
   r=await request('/api/me');assert.equal((await r.json()).user,null);
  }finally{await new Promise(r=>server.close(r));store.close();}
 });
+}
