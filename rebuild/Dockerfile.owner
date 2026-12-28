@@ -1,0 +1,14 @@
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --ignore-scripts --omit=dev
+COPY server.mjs somniel-auth.mjs telegram.mjs store.mjs ./
+COPY public ./public
+COPY owner ./owner
+COPY services/owner-intent ./services/owner-intent
+RUN mkdir -p /data/owner && chown -R node:node /data
+USER node
+ENV PORT=3000 PUBLIC_DIR=/app/public OWNER_DATA_DIR=/data/owner
+EXPOSE 3000
+VOLUME /data
+CMD ["node","services/owner-intent/runtime.mjs"]

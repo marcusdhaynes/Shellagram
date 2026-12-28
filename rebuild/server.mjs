@@ -13,14 +13,16 @@ const json=(res,status,obj)=>{res.writeHead(status,{'Content-Type':'application/
 const body=async req=>{if(req.headers['content-type']?.split(';')[0]!=='application/json')throw safeError(415,'JSON required');let n=0,parts=[];for await(const chunk of req){n+=chunk.length;if(n>8192)throw safeError(413,'Request too large');parts.push(chunk)}try{return JSON.parse(Buffer.concat(parts))}catch{throw safeError(400,'Invalid JSON')}};
 const cleanUser=u=>{if(!u||typeof u.id!=='string'||!u.id||u.id.length>256)throw safeError(401,'Invalid account');if(u.telegramId!=null&&!/^\d{1,24}$/.test(String(u.telegramId)))throw safeError(401,'Invalid identity');return {...u,id:u.id,name:String(u.name||'Somniel user').slice(0,100),telegramId:u.telegramId==null?undefined:String(u.telegramId)}};
 const bounded=(v,max=200)=>{if(v==null)return '';if(typeof v!=='string'||v.length>max)throw safeError(400,'Invalid input');return v};
-export function createServer({store,telegram,origin,publicDir,authHandler,revalidateSession,flowTtlMs=180000,handleTtlMs=900000,allowHttpForTests=false,phoneAdminUid=null}){
+export function createServer({store,telegram,origin,publicDir,authHandler,revalidateSession,flowTtlMs=180000,handleTtlMs=900000,allowHttpForTests=false,phoneAdminUid=null,ownerReadMode=null}){
  if(!allowHttpForTests&&!origin?.startsWith('https://'))throw Error('HTTPS origin required');const flows=new Map(),handles=new Map(),busy=new Set(),limits=new Map();let stopping=false;
+ if(ownerReadMode!==null&&(!ownerReadMode||typeof ownerReadMode.sessionForRequest!=='function'||typeof ownerReadMode.withRead!=='function'))throw Error('Owner read mode requires verified session and internal reader');
+ const ownerRoute=path=>path==='/api/dialogs'||path==='/api/search'||path==='/api/files'||/^\/api\/dialogs\/[\w-]{43}\/(?:messages|calendar-bounds|calendar-month)$/.test(path)||/^\/api\/media\/[\w-]{43}$/.test(path);
  const cap=(uid,kind,obj)=>{if(handles.size>=40000)throw safeError(503,'Too many open references');const id=token();handles.set(id,{uid,kind,obj,expires:Date.now()+handleTtlMs});return id};
  const lookup=(uid,id,kind)=>{const h=handles.get(id);if(!h||h.uid!==uid||h.kind!==kind||h.expires<Date.now())throw safeError(404,'Not found; refresh the list');return h.obj};
  const invalidate=uid=>{for(const [id,h] of handles)if(h.uid===uid)handles.delete(id)};
  const cancel=f=>{f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.qrDataUrl=undefined;f.state='cancelled';flows.delete(f.flowId)};
  let cleaning=false;
- const cleanPending=async()=>{if(cleaning||stopping||!telegram.configured||typeof telegram.cleanupPending!=='function')return;cleaning=true;try{for(const row of store.pendingDue()){if(flows.has(row.id))continue;try{await telegram.cleanupPending(row.session);store.pendingDelete(row.id)}catch{store.pendingSet(row.id,{uid:row.uid,session:row.session},Date.now()+60000)}}}finally{cleaning=false}};
+ const cleanPending=async()=>{if(ownerReadMode||cleaning||stopping||!telegram.configured||typeof telegram.cleanupPending!=='function')return;cleaning=true;try{for(const row of store.pendingDue()){if(flows.has(row.id))continue;try{await telegram.cleanupPending(row.session);store.pendingDelete(row.id)}catch{store.pendingSet(row.id,{uid:row.uid,session:row.session},Date.now()+60000)}}}finally{cleaning=false}};
  const timer=setInterval(()=>{void cleanPending().catch(()=>{});const now=Date.now();for(const f of flows.values())if(f.expiresAt<now)cancel(f);for(const [k,h]of handles)if(h.expires<now)handles.delete(k);for(const[k,v]of limits)if(v.until<now)limits.delete(k)},1000);timer.unref();
  const rate=(key,max)=>{let v=limits.get(key),now=Date.now();if(!v||v.until<now){v={until:now+60000,count:0};limits.set(key,v)}if(++v.count>max)throw safeError(429,'Please slow down')};
  function flowView(f){return {flowId:f.flowId,state:f.state,...(f.state==='qr'&&f.qrExpiresAt>Date.now()?{qrDataUrl:f.qrDataUrl}:{}),expiresAt:f.expiresAt}}
@@ -31,15 +33,21 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
   if(m.media){const {ref,...fields}=m.media;media={...fields};if(!media.protected){media.downloadUrl='/api/media/'+id+'?download=1';if(['photo','audio','voice','video'].includes(media.kind))media.previewUrl='/api/media/'+id+(media.kind==='photo'?'?preview=1':'')}}
   return {id,text:m.text,date:m.date,sender:m.sender,outgoing:m.outgoing,...(media?{media}:{})};
  }
- async function withAccount(uid,fn){if(!telegram.configured)throw safeError(503,'Telegram developer configuration is pending');const account=store.get(uid);if(!account)throw safeError(409,'Connect Telegram first');if(busy.has(uid))throw safeError(429,'Another Telegram request is active');busy.add(uid);try{return await telegram.withClient(account.session,fn)}catch(e){if(e.expired){store.delete(uid);invalidate(uid)}throw e}finally{busy.delete(uid)}}
+ async function withLegacyAccount(uid,fn){if(!telegram.configured)throw safeError(503,'Telegram developer configuration is pending');const account=store.get(uid);if(!account)throw safeError(409,'Connect Telegram first');if(busy.has(uid))throw safeError(429,'Another Telegram request is active');busy.add(uid);try{return await telegram.withClient(account.session,fn)}catch(e){if(e.expired){store.delete(uid);invalidate(uid)}throw e}finally{busy.delete(uid)}}
  const server=httpServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");if(!allowHttpForTests)res.setHeader('Strict-Transport-Security','max-age=31536000');
   try{
    if(stopping)throw safeError(503,'Server restarting');
    const url=new URL(req.url,origin),path=url.pathname,method=req.method;if(url.origin!==origin)throw safeError(400,'Invalid target');
-   const sid=getSid(req);const browserId=sid?createHash('sha256').update(sid).digest('hex'):null;let session=store.read(sid);
-   if(session&&session.user.telegramId){const linked=store.get(session.user.id);if(linked&&String(linked.account.id)!==session.user.telegramId&&path!=='/api/logout'&&path!=='/api/telegram/disconnect')throw safeError(409,'Telegram account does not match verified Somniel identity');}
-   if(session&&revalidateSession){const verified=await revalidateSession(session.user);if(!verified||verified.id!==session.user.id){for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f);store.clear(sid);setCookie(res,'',0);session=null}}
+   const sid=ownerReadMode?null:getSid(req);const browserId=sid?createHash('sha256').update(sid).digest('hex'):null;
+   let session=ownerReadMode?await ownerReadMode.sessionForRequest(req):store.read(sid);
+   if(ownerReadMode){
+    if(method!=='GET'||!ownerRoute(path))throw safeError(404,'Not found');
+    if(!session||!session.user||typeof session.user.id!=='string'||typeof session.scope!=='string'||!/^[-\w]{43,128}$/.test(session.scope))throw safeError(401,'Sign in with Somniel');
+   }
+   const withAccount=(uid,fn)=>ownerReadMode?ownerReadMode.withRead(session,fn,{abort:()=>res.destroy()}):withLegacyAccount(uid,fn);
+   if(!ownerReadMode&&session&&session.user.telegramId){const linked=store.get(session.user.id);if(linked&&String(linked.account.id)!==session.user.telegramId&&path!=='/api/logout'&&path!=='/api/telegram/disconnect')throw safeError(409,'Telegram account does not match verified Somniel identity');}
+   if(!ownerReadMode&&session&&revalidateSession){const verified=await revalidateSession(session.user);if(!verified||verified.id!==session.user.id){for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f);store.clear(sid);setCookie(res,'',0);session=null}}
    const cancelBrowserFlows=()=>{for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f)};
    const issueSession=user=>{const u=cleanUser(user),linked=store.get(u.id);if(linked&&u.telegramId&&String(linked.account.id)!==u.telegramId){store.deactivateVault(u.id);store.deactivatePhone(u.id)}else{store.activateVault(u.id);if(linked?.verifiedPhone){if(store.phoneMasterEnabled()){if(linked.phoneDerivedConsent)store.activateDerivedPhone(u.id,linked.verifiedPhone)}else store.activatePhone(u.id,linked.verifiedPhone)}}cancelBrowserFlows();store.clear(sid);const v=store.issue(u);setCookie(res,v.sid,43200);return {id:u.id,name:u.name}};
    const clearSession=()=>{cancelBrowserFlows();store.clear(sid);setCookie(res,'',0)};
@@ -63,7 +71,7 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
     const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'};
     res.writeHead(200,{'Content-Type':types[extname(target)]||'application/octet-stream'});return createReadStream(target).pipe(res)
    }
-   if(!session)throw safeError(401,'Sign in with Somniel');const user=session.user,uid=user.id;rate('api:'+uid,200);
+   if(!session)throw safeError(401,'Sign in with Somniel');const user=session.user,uid=ownerReadMode?session.scope:user.id;rate('api:'+uid,200);
    if(!['GET','HEAD'].includes(method)&&(!equal(req.headers['x-csrf-token'],session.csrf)||req.headers.origin!==origin))throw safeError(403,'CSRF or origin rejected');
    if(path==='/api/logout'&&method==='POST'){clearSession();return json(res,200,{ok:true})}
    if(session.access&&(!['GET','HEAD'].includes(method)||path.startsWith('/api/telegram/')||path.startsWith('/api/access/')))throw safeError(403,'Tablet access is read-only');
