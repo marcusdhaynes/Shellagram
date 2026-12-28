@@ -111,3 +111,42 @@ test('owner-enabled tablet access is private, read-only, account-scoped, durable
  assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:'x'}})).status,429);
  }finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('one private vault passphrase follows only explicitly enrolled accounts; unrelated logins cannot select it',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'shellagram-vault-')),file=join(dir,'sessions.db'),key=randomBytes(32),adapter=mock();
+ adapter.withClient=async(session,fn)=>fn({session});
+ adapter.dialogs=async c=>({items:[{title:c.session,kind:'private'}],next:null});
+ let store=new Store(file,key),f=await fixture(store,adapter);
+ const unlock=async(code)=>{const r=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(r.status,200);const cookie=r.h.get('set-cookie').split(';')[0],me=await f.request('/api/me',{cookie});return {cookie,csrf:me.data.csrf,id:me.data.user.id}};
+ try{
+ const a=await f.sign('alice'),b=await f.sign('bob'),c=await f.sign('charlie');
+ store.set('alice',{session:'SYNTHETIC-ALICE',account:{id:'100',name:'A'}});
+ store.set('bob',{session:'SYNTHETIC-BOB',account:{id:'200',name:'B'}});
+ store.set('charlie',{session:'SYNTHETIC-CHARLIE',account:{id:'200',name:'C'}});
+ const code=(await f.request('/api/access/create',{...a,method:'POST',data:{consent:true}})).data.code;
+ const old=await unlock(code);assert.equal(old.id,'alice');assert.equal((await f.request('/api/dialogs',old)).data.items[0].title,'SYNTHETIC-ALICE');
+ assert.equal((await f.request('/api/access/invite',{...old,method:'POST',data:{}})).status,403);
+ assert.equal((await f.request('/api/access/invite',{...c,method:'POST',data:{}})).status,403);
+ const invitation=(await f.request('/api/access/invite',{...a,method:'POST',data:{}})).data.code;
+ assert.match(invitation,/^[A-Za-z0-9_-]{24}$/);
+ assert.equal((await f.request('/api/access/join',{...b,method:'POST',data:{consent:false,code:invitation}})).status,400);
+ assert.equal((await f.request('/api/access/join',{...b,method:'POST',data:{consent:true,code:invitation}})).status,200);
+ assert.equal((await f.request('/api/access/join',{...c,method:'POST',data:{consent:true,code:invitation}})).status,400);
+ assert.equal((await f.request('/api/access/create',{...b,method:'POST',data:{consent:true}})).status,403);
+ assert.equal((await f.request('/api/dialogs',old)).status,401);
+ let tablet=await unlock(code);assert.equal(tablet.id,'bob');assert.equal((await f.request('/api/dialogs',tablet)).data.items[0].title,'SYNTHETIC-BOB');
+ await f.sign('charlie');tablet=await unlock(code);assert.equal(tablet.id,'bob');
+ await f.sign('alice');assert.equal((await f.request('/api/dialogs',tablet)).status,401);tablet=await unlock(code);assert.equal(tablet.id,'alice');
+ await f.close();store.close();store=new Store(file,key);f=await fixture(store,adapter);
+ tablet=await unlock(code);assert.equal(tablet.id,'alice');
+ await f.sign('bob');tablet=await unlock(code);assert.equal(tablet.id,'bob');
+ store.delete('bob');assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code}})).status,401);
+ assert.equal((await f.request('/api/dialogs',tablet)).status,401);
+ store.promote('bob','mock-flow',{session:'SYNTHETIC-BOB-RECONNECTED',account:{id:'200',name:'B'}});
+ tablet=await unlock(code);assert.equal(tablet.id,'bob');assert.equal((await f.request('/api/dialogs',tablet)).data.items[0].title,'SYNTHETIC-BOB-RECONNECTED');
+ assert.equal((await f.request('/api/access/revoke',{...a,method:'POST'})).status,200);
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code}})).status,401);
+ assert.equal((await f.request('/api/dialogs',tablet)).status,401);
+ assert.equal((await f.request('/api/me',b)).data.telegram.connected,true);
+ }finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
+});

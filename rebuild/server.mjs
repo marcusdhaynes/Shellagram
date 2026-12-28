@@ -41,7 +41,7 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    if(session&&session.user.telegramId){const linked=store.get(session.user.id);if(linked&&String(linked.account.id)!==session.user.telegramId&&path!=='/api/logout'&&path!=='/api/telegram/disconnect')throw safeError(409,'Telegram account does not match verified Somniel identity');}
    if(session&&revalidateSession){const verified=await revalidateSession(session.user);if(!verified||verified.id!==session.user.id){for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f);store.clear(sid);setCookie(res,'',0);session=null}}
    const cancelBrowserFlows=()=>{for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f)};
-   const issueSession=user=>{const u=cleanUser(user);cancelBrowserFlows();store.clear(sid);const v=store.issue(u);setCookie(res,v.sid,43200);return {id:u.id,name:u.name}};
+   const issueSession=user=>{const u=cleanUser(user);store.activateVault(u.id);cancelBrowserFlows();store.clear(sid);const v=store.issue(u);setCookie(res,v.sid,43200);return {id:u.id,name:u.name}};
    const clearSession=()=>{cancelBrowserFlows();store.clear(sid);setCookie(res,'',0)};
    if(path.startsWith('/auth/')||path==='/api/login'||path==='/api/login/callback'){
     if(!authHandler)throw safeError(503,'Somniel Login configuration pending');
@@ -55,7 +55,7 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
     rate('tablet-access-unlock',10);const input=await body(req),grant=store.authenticateAccess(input?.code);if(!grant)throw safeError(401,'Invalid access code');
     const accessUser={id:grant.uid,name:'Tablet access'};const v=store.issue(accessUser,grant.version);setCookie(res,v.sid,43200);return json(res,200,{ok:true});
    }
-   if(path==='/api/me'&&method==='GET'){const user=session?.user,account=user&&store.get(user.id);return json(res,200,{user:user?{id:user.id,name:user.name}:null,telegram:{connected:!!account,...(account?{account:account.account}:{})},...(session?{csrf:session.csrf,tabletAccess:!!session.access}:{}),configured:!!telegram.configured})}
+   if(path==='/api/me'&&method==='GET'){const user=session?.user,account=user&&store.get(user.id);return json(res,200,{user:user?{id:user.id,name:user.name}:null,telegram:{connected:!!account,...(account?{account:account.account}:{})},...(session?{csrf:session.csrf,tabletAccess:!!session.access,...(!session.access?{vault:store.vaultStatus(user.id)}:{})}:{}),configured:!!telegram.configured})}
    if(!path.startsWith('/api/')){
     if(method!=='GET'||!publicDir)throw safeError(404,'Not found');
     const root=realpathSync(publicDir),target=realpathSync(resolve(root,'.'+(path==='/'?'/index.html':path)));if(!target.startsWith(root+sep)||!statSync(target).isFile())throw safeError(404,'Not found');
@@ -66,7 +66,9 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    if(!['GET','HEAD'].includes(method)&&(!equal(req.headers['x-csrf-token'],session.csrf)||req.headers.origin!==origin))throw safeError(403,'CSRF or origin rejected');
    if(path==='/api/logout'&&method==='POST'){clearSession();return json(res,200,{ok:true})}
    if(session.access&&(!['GET','HEAD'].includes(method)||path.startsWith('/api/telegram/')||path.startsWith('/api/access/')))throw safeError(403,'Tablet access is read-only');
-   if(path==='/api/access/create'&&method==='POST'){const input=await body(req);if(input?.consent!==true)throw safeError(400,'Explicit owner consent required');if(!store.get(uid))throw safeError(409,'Connect Telegram first');rate('tablet-access-create:'+uid,3);return json(res,200,{code:store.createAccess(uid)})}
+   if(path==='/api/access/create'&&method==='POST'){const input=await body(req);if(input?.consent!==true)throw safeError(400,'Explicit owner consent required');if(!store.get(uid))throw safeError(409,'Connect Telegram first');rate('tablet-access-create:'+uid,3);const code=store.createAccess(uid);if(!code)throw safeError(403,'Only the vault owner can set its passphrase');return json(res,200,{code})}
+   if(path==='/api/access/invite'&&method==='POST'){rate('vault-invite:'+uid,3);const code=store.createInvite(uid);if(!code)throw safeError(403,'Only the vault owner can invite an account');return json(res,200,{code})}
+   if(path==='/api/access/join'&&method==='POST'){rate('vault-join:'+uid,5);const input=await body(req);if(input?.consent!==true)throw safeError(400,'Explicit account consent required');if(!store.joinVault(uid,input.code))throw safeError(400,'Invalid or expired invitation, or account already linked');return json(res,200,{ok:true})}
    if(path==='/api/access/revoke'&&method==='POST'){store.revokeAccess(uid);return json(res,200,{ok:true})}
    if(path==='/api/telegram/connect'&&method==='POST'){
     const data=await body(req);if(data?.consent!==true)throw safeError(400,'Explicit Telegram consent required');if(!telegram.configured)throw safeError(503,'Telegram developer configuration pending');

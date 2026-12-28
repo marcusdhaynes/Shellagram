@@ -18,6 +18,8 @@ const assert=require('node:assert/strict');
  if(u.pathname==='/api/telegram/connect/synthetic/password'){phase='connected';connected=true;return json({flowId:'synthetic',state:'connected'})}
  if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'}]});
  if(u.pathname.includes('/messages')||u.pathname==='/api/files'||u.pathname==='/api/search')return json({items:[{id:'1',text:'Synthetic message',sender:'Person',date:1700000000,media:{kind:'document',name:'Private attachment',protected:true,downloadUrl:'/api/forbidden'}},{id:'2',text:'<script>alert(1)</script>',media:{kind:'document',name:'File A',downloadUrl:'/api/media/a'}}]});
+ if(u.pathname==='/api/access/create')return json({code:'FixturePhrase123'});
+ if(u.pathname==='/api/access/invite')return json({code:'FixtureEnrollment1234567'});
  if(u.pathname==='/api/telegram/disconnect'){connected=false;deleted=true;return json({ok:true})}
  res.statusCode=404;return res.end();}
  const f=u.pathname==='/'?'index.html':u.pathname.slice(1);
@@ -38,7 +40,7 @@ const assert=require('node:assert/strict');
  await page.getByRole('button',{name:'Files',exact:true}).click();await page.getByText('Cloud files').waitFor();await page.locator('#file-kind').selectOption('document');await page.getByText('Synthetic message').waitFor();
  await page.getByRole('button',{name:'Search',exact:true}).first().click();await page.locator('#query').fill('synthetic');await page.locator('#search-form button').click();await page.getByText('Synthetic message').waitFor();
  await page.setViewportSize({width:390,height:780});await page.getByRole('button',{name:'Return to conversation list'}).click();await page.getByRole('button',{name:/Saved Messages/}).click();await page.getByText('Synthetic message').waitFor();assert.equal(await page.locator('#sidebar-content').isVisible(),false);
- await page.getByRole('button',{name:'Account',exact:true}).click();page.once('dialog',d=>d.accept());await page.locator('#disconnect').click();await page.getByText('Connect your Telegram account').waitFor();assert.equal(deleted,true);assert.equal(await page.locator('#results').textContent(),'');assert.deepEqual(errors,[]);
+ await page.getByRole('button',{name:'Account',exact:true}).click();page.once('dialog',d=>d.accept());await page.locator('#tablet-generate').click();await page.getByText('FixturePhrase123',{exact:true}).waitFor();await page.locator('#vault-invite').click();await page.getByText(/FixtureEnrollment1234567/).waitFor();page.once('dialog',d=>d.accept());await page.locator('#disconnect').click();await page.getByText('Connect your Telegram account').waitFor();assert.equal(deleted,true);assert.equal(await page.locator('#results').textContent(),'');assert.deepEqual(errors,[]);
  const tabletContext=await browser.newContext({viewport:{width:390,height:780}});
  await tabletContext.addCookies([{name:'fresh-fixture',value:'1',url:'http://127.0.0.1:'+server.address().port}]);
  const tabletPage=await tabletContext.newPage();await tabletPage.goto('http://127.0.0.1:'+server.address().port);

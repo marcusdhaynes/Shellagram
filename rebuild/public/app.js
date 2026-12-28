@@ -18,7 +18,7 @@ async function status(){
  try{
   const state=await api('/api/me');if(generation!==epoch)return;
   if(!state.user){resetSession();return;}
-  me=state;csrf=state.csrf||null;text('welcome-error','');text('connection',state.telegram?.connected?'Telegram connected':'Somniel signed in');show('sign-in',false);show('tablet-unlock',false);show('tablet-management',!state.tabletAccess);show('disconnect',!state.tabletAccess);show('tablet-logout',!!state.tabletAccess);show('settings',!!state.telegram?.connected);
+  me=state;csrf=state.csrf||null;text('welcome-error','');text('connection',state.telegram?.connected?'Telegram connected':'Somniel signed in');show('sign-in',false);show('tablet-unlock',false);show('tablet-management',!state.tabletAccess);show('disconnect',!state.tabletAccess);show('tablet-logout');show('settings');show('tablet-generate',!!state.telegram?.connected&&state.vault?.role!=='member');show('tablet-revoke',!!state.vault||!!state.telegram?.connected);show('vault-invite',state.vault?.role==='owner');show('vault-join',!state.vault);text('vault-status',state.vault?'Vault: '+state.vault.members+' linked account(s)':'No private vault linked');text('account-name',state.user.name||'Somniel account');
   show('workspace',!!state.telegram?.connected);show('welcome',!state.telegram?.connected);show('flow',false);
   if(state.telegram?.connected){$('qr').removeAttribute('src');$('password').value='';flow=null;polling=false;show('connect',false);text('account-name',`${state.user.name||'Somniel account'} · ${state.telegram.account?.name||'Telegram account'}`);mode='chats';activeDialog=null;dialogs=[];dialogCursor=null;resultCursor=null;setMode('chats');await loadDialogs(true);}
   else {show('connect',!!state.configured);if(!state.configured)text('welcome-error','Telegram connection is not configured on this server.');$('consent').checked=false;$('start-connect').disabled=true;}
@@ -26,10 +26,12 @@ async function status(){
 }
 $('sign-in').onclick=()=>{location.assign('/api/login')};
 $('tablet-unlock').onsubmit=async e=>{e.preventDefault();const code=$('tablet-code').value.trim();$('tablet-code').value='';try{const r=await fetch('/api/access/unlock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});if(!r.ok)throw Error(r.status===429?'Too many attempts. Wait a minute.':'Passphrase was not accepted.');await status()}catch(e){text('welcome-error',e.message)}};
-$('tablet-generate').onclick=async()=>{if(!confirm('Enable read-only access to your Telegram cloud content for anyone who holds the private passphrase? Keep it secure.'))return;try{const r=await mutation('/api/access/create','POST',{consent:true});text('tablet-generated',r.code)}catch(e){text('disconnect-error',e.message)}};
-$('tablet-revoke').onclick=async()=>{try{await mutation('/api/access/revoke','POST',{});text('tablet-generated','Tablet access revoked.')}catch(e){text('disconnect-error',e.message)}};
+$('tablet-generate').onclick=async()=>{if(!confirm('Create or rotate the vault passphrase? Anyone who holds it can read the currently selected, explicitly enrolled Telegram account. Keep it secure.'))return;try{const r=await mutation('/api/access/create','POST',{consent:true});text('tablet-generated',r.code);show('vault-invite');show('vault-join',false);text('vault-status','Private vault ready')}catch(e){text('disconnect-error',e.message)}};
+$('vault-invite').onclick=async()=>{try{const r=await mutation('/api/access/invite','POST',{});text('vault-invitation',r.code+' (one-time enrollment code, valid 10 minutes)')}catch(e){text('disconnect-error',e.message)}};
+$('vault-join').onsubmit=async e=>{e.preventDefault();const code=$('vault-invite-code').value.trim();$('vault-invite-code').value='';if(!confirm('Link this authenticated account to the private vault? Its passphrase can read this account after you explicitly authorize Telegram.'))return;try{await mutation('/api/access/join','POST',{code,consent:true});show('vault-join',false);show('tablet-generate',false);text('vault-status','Joined private vault');show('tablet-revoke')}catch(e){text('disconnect-error',e.message)}};
+$('tablet-revoke').onclick=async()=>{try{await mutation('/api/access/revoke','POST',{});text('tablet-generated','Tablet access revoked.');show('vault-invite',false);show('vault-join');text('vault-status','No private vault linked')}catch(e){text('disconnect-error',e.message)}};
 $('tablet-logout').onclick=async()=>{try{await mutation('/api/logout','POST',{});resetSession()}catch(e){text('disconnect-error',e.message)}};
-$('account-dialog').addEventListener('close',()=>text('tablet-generated',''));
+$('account-dialog').addEventListener('close',()=>{text('tablet-generated','');text('vault-invitation','');$('vault-invite-code').value=''});
 $('consent').onchange=()=>{$('start-connect').disabled=!$('consent').checked};
 function eraseQr(){$('qr').removeAttribute('src');show('qr',false)}
 function applyFlow(state){
@@ -75,5 +77,5 @@ function drawMessage(msg){const node=el('article','message'+(msg.outgoing?' outg
  if(download){const link=el('a','','Download');link.href=download;link.download='';link.rel='noopener noreferrer';section.append(link)}
  node.append(section);
  }return node}
-addEventListener('pagehide',()=>{clearTimeout(timer);$('tablet-code').value='';text('tablet-generated','');$('password').value='';eraseQr()});
+addEventListener('pagehide',()=>{clearTimeout(timer);$('tablet-code').value='';text('tablet-generated','');text('vault-invitation','');$('vault-invite-code').value='';$('password').value='';eraseQr()});
 void status();
