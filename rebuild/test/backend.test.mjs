@@ -144,6 +144,8 @@ test('one private vault passphrase follows only explicitly enrolled accounts; un
  assert.equal((await f.request('/api/dialogs',tablet)).status,401);
  store.promote('bob','mock-flow',{session:'SYNTHETIC-BOB-RECONNECTED',account:{id:'200',name:'B'}});
  tablet=await unlock(code);assert.equal(tablet.id,'bob');assert.equal((await f.request('/api/dialogs',tablet)).data.items[0].title,'SYNTHETIC-BOB-RECONNECTED');
+ store.set('bob',{session:'SYNTHETIC-MISMATCH',account:{id:'999',name:'Mismatch'}});await f.sign('bob');assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code}})).status,401);
+ store.set('bob',{session:'SYNTHETIC-BOB-RECONNECTED',account:{id:'200',name:'B'}});await f.sign('bob');tablet=await unlock(code);assert.equal(tablet.id,'bob');
  assert.equal((await f.request('/api/access/revoke',{...a,method:'POST'})).status,200);
  assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code}})).status,401);
  assert.equal((await f.request('/api/dialogs',tablet)).status,401);
