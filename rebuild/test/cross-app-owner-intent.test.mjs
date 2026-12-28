@@ -15,10 +15,10 @@ async function fixture(){
  const kp=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);const privateJwk=await crypto.subtle.exportKey('jwk',kp.privateKey),publicJwk=await crypto.subtle.exportKey('jwk',kp.publicKey);const privateContext=Symbol('private'),directViewer=rand(),wrongViewer=rand();
  const viewer={uid,telegramId:'111',binding:rand(),ownerOnly:true},wrong={uid:other,telegramId:'222',binding:rand(),ownerOnly:true};
  const now=()=>clock;
- function mint(account=uid,session=sid,explicitId=account===uid?'111':'222',fresh=0,extraIdentityData={}){
+ function mint(account=uid,session=sid,explicitId=account===uid?'111':'222',fresh=0,extraIdentityData={},extraIdentity={}){
   const claims={sub:account,session_id:session,iss:project+'/auth/v1',aud:'authenticated',role:'authenticated',iat:Math.floor(clock/1000)+fresh,exp:Math.floor(clock/1000)+3600,jti:rand()};
   const token='eyJhbGciOiJFUzI1NiJ9.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.'+rand();
-  issued.set(token,{id:account,role:'authenticated',is_anonymous:false,identities:[{provider:'custom:telegram',provider_id:'provider-sub',identity_data:{sub:'provider-sub',iss:'https://oauth.telegram.org',...(explicitId?{custom_claims:{id:explicitId}}:{}),...extraIdentityData}}]});return token;
+  issued.set(token,{id:account,role:'authenticated',is_anonymous:false,identities:[{provider:'custom:telegram',id:'provider-sub',user_id:account,identity_data:{sub:'provider-sub',iss:'https://oauth.telegram.org',...(explicitId?{custom_claims:{id:explicitId}}:{}),...extraIdentityData},...extraIdentity}]});return token;
  }
  const fakeTelegram={configured:true,authorize:async({onQR})=>{approved++;await onQR('data:image/png;base64,AA==',clock+60000,'fixture-pending');return new Promise(r=>finishQR=r);},
  withClient:async(s,f)=>{const a=accepted.get(s);if(!a?.live)throw Object.assign(Error('expired'),{expired:true});return f(a);},verifiedSelf:async c=>({id:c.id}),
@@ -46,6 +46,7 @@ test('one app login plus explicit official approval, one-time fresh return, same
  assert.equal((await f.call(token,{op:'begin',...scope,callback:'https://evil.example.invalid/'})).status,403);
  assert.equal((await f.call(f.mint(uid,sid,null),{op:'begin',...scope})).status,403);
  for(const invalid of [{id:'222'},{iss:'https://wrong.example.invalid'},{custom_claims:{id:'not-a-numeric-id'}},{sub:'1234567890123'}])assert.equal((await f.call(f.mint(uid,sid,'111',0,invalid),{op:'begin',...scope})).status,403);
+ for(const invalid of [{provider_id:'different-sub'},{id:'wrong-sub'},{user_id:other}])assert.equal((await f.call(f.mint(uid,sid,'111',0,{},invalid),{op:'begin',...scope})).status,403);
  const r=await f.call(token,{op:'begin',...scope});assert.equal(r.status,200);assert.equal(r.value.kind,'approval-required');
  await assert.rejects(()=>f.authority.receive({assertion:f.seen.at(-1)})); // replayed assertion
  await assert.rejects(()=>f.authority.claim({launch:r.value.launch,origin:clients.two.origin,browserBinding:f.browserBinding,serviceContext:f.privateContext}));
