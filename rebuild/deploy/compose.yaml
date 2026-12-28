@@ -34,7 +34,7 @@ services:
       SHELLAGRAM_HOST: "${SHELLAGRAM_HOST:?Set the dedicated Shellagram domain}"
     ports: ["80:80","443:443","443:443/udp"]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.owner:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     security_opt: [no-new-privileges:true]
