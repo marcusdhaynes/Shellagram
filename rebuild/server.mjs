@@ -41,7 +41,7 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    if(session&&session.user.telegramId){const linked=store.get(session.user.id);if(linked&&String(linked.account.id)!==session.user.telegramId&&path!=='/api/logout'&&path!=='/api/telegram/disconnect')throw safeError(409,'Telegram account does not match verified Somniel identity');}
    if(session&&revalidateSession){const verified=await revalidateSession(session.user);if(!verified||verified.id!==session.user.id){for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f);store.clear(sid);setCookie(res,'',0);session=null}}
    const cancelBrowserFlows=()=>{for(const f of flows.values())if(f.browserId===browserId&&f.state!=='connected')cancel(f)};
-   const issueSession=user=>{const u=cleanUser(user);store.activateVault(u.id);cancelBrowserFlows();store.clear(sid);const v=store.issue(u);setCookie(res,v.sid,43200);return {id:u.id,name:u.name}};
+   const issueSession=user=>{const u=cleanUser(user),linked=store.get(u.id);if(linked&&u.telegramId&&String(linked.account.id)!==u.telegramId)store.deactivateVault(u.id);else store.activateVault(u.id);cancelBrowserFlows();store.clear(sid);const v=store.issue(u);setCookie(res,v.sid,43200);return {id:u.id,name:u.name}};
    const clearSession=()=>{cancelBrowserFlows();store.clear(sid);setCookie(res,'',0)};
    if(path.startsWith('/auth/')||path==='/api/login'||path==='/api/login/callback'){
     if(!authHandler)throw safeError(503,'Somniel Login configuration pending');
