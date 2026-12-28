@@ -203,7 +203,7 @@ test('actual production viewer browser: separately authenticated tablet, same ow
  try{await page.getByRole('button',{name:/Authorized fixture chat/}).click({timeout:10000});}catch(e){throw Error(JSON.stringify({trace,errors,title:await page.title(),body:(await page.locator('body').innerText()).slice(0,400)}),{cause:e});}await page.getByRole('button',{name:'Chat view',exact:true}).click();await page.getByText('Authorized fixture message',{exact:true}).waitFor();
  await page.locator('#settings').click();for(const id of ['tablet-management','phone-passphrase-section','phone-management','tablet-unlock'])assert.equal(await page.locator('#'+id).isVisible(),false);
  assert.deepEqual(errors,[]);
- const anonymous=await contextFor([]);const otherPage=await anonymous.newPage();await otherPage.goto(origin);assert.equal(await otherPage.getByText('Authorized fixture message',{exact:true}).count(),0);
+ const denied=await f.call('/');assert.equal(denied.status,303);assert.equal(denied.headers.location,'/auth/login');const anonymous=await contextFor([]);const otherPage=await anonymous.newPage();await otherPage.goto(origin+denied.headers.location);assert.equal(await otherPage.getByText('Authorized fixture message',{exact:true}).count(),0);
  const me=(await f.call('/api/me',{cookies:laptop.cookies})).json();
  assert.equal((await f.call('/api/telegram/disconnect',{method:'POST',cookies:laptop.cookies,body:{},csrf:me.csrf})).status,200);
  await page.reload();await page.getByText('Telegram connected',{exact:true}).waitFor({state:'hidden'});
