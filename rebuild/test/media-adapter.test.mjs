@@ -28,3 +28,16 @@ test('calendar pagination continues only within selected day',async()=>{
  const list=await adapter.messages(c,{ref:'fixture'},{limit:2,dayStart:start,dayEnd:end});assert.equal(list.next,7);assert.equal(opts.offsetDate,end);
  await adapter.messages(c,{ref:'fixture'},{limit:2,dayStart:start,dayEnd:end,offset:7});assert.equal(opts.offsetDate,undefined);assert.equal(opts.offsetId,7);
 });
+test('calendar sparse metadata probes skip empty days and contain no message text',async()=>{
+ const adapter=new TelegramAdapter({apiId:1,apiHash:'a'.repeat(32)}),start=1700000000,edges=Array.from({length:32},(_,i)=>start+i*86400),stamps=[edges[20]+60,edges[8]+60,edges[2]+60,edges[0]-1];let calls=[];
+ const c={getMessages:async(_d,opts)=>{calls.push(opts);return [{date:stamps[calls.length-1],message:'private fixture'}]}};
+ const result=await adapter.calendarMonth(c,{ref:'fixture'},{edges,before:edges.at(-1)});
+ assert.deepEqual(result,{days:[21,9,3],next:null});assert.equal(calls.length,4);assert.ok(calls.every(o=>o.limit===1));assert.equal(calls[1].offsetDate,edges[20]);assert.equal(calls[2].offsetDate,edges[8]);assert.ok(!JSON.stringify(result).includes('private'));
+});
+test('calendar bounds use only first and last date; monthly scan cap and cancellation',async()=>{
+ const adapter=new TelegramAdapter({apiId:1,apiHash:'a'.repeat(32)}),edges=Array.from({length:32},(_,i)=>1700000000+i*86400);
+ let calls=[];const c={getMessages:async(_d,o)=>{calls.push(o);return [{date:o.reverse?edges[0]+1:o.offsetDate?o.offsetDate-1:edges.at(-1)-1}]}};
+ const bounds=await adapter.calendarBounds(c,{ref:'fixture'});assert.deepEqual(bounds,{first:edges[0]+1,last:edges.at(-1)-1});assert.equal(calls.length,2);
+ calls=[];const partial=await adapter.calendarMonth(c,{ref:'fixture'},{edges});assert.equal(calls.length,4);assert.deepEqual(partial.days,[31,30,29,28]);assert.equal(partial.next,edges[27]);
+ const controller=new AbortController();controller.abort();calls=[];const cancelled=await adapter.calendarMonth(c,{ref:'fixture'},{edges,signal:controller.signal});assert.equal(calls.length,0);assert.deepEqual(cancelled,{days:[],next:null});
+});

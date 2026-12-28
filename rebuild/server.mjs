@@ -94,6 +94,17 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    if(path==='/api/telegram/disconnect'&&method==='POST'){const f=[...flows.values()].find(f=>f.uid===uid);if(f)cancel(f);if(busy.has(uid))throw safeError(429,'Wait for active Telegram request');const current=store.get(uid);if(current){busy.add(uid);try{await telegram.disconnect(current.session)}catch(e){if(!e.expired)throw safeError(503,'Remote revocation unconfirmed; retry or revoke Shellagram in Telegram Devices')}finally{busy.delete(uid)}store.delete(uid);invalidate(uid)}return json(res,200,{ok:true})}
    if(method!=='GET')throw safeError(405,'Method not allowed');
    if(path==='/api/dialogs'){const opts=page(uid,url,path);const p=await withAccount(uid,c=>telegram.dialogs(c,opts));return json(res,200,outputPage(uid,path,p.items.map(d=>dialogView(uid,d)),p.next))}
+   const cm=path.match(/^\/api\/dialogs\/([\w-]{43})\/calendar-(bounds|month)$/);
+   if(cm){
+    const d=lookup(uid,cm[1],'dialog');rate('calendar:'+uid,30);
+    if(cm[2]==='bounds'){const result=await withAccount(uid,c=>telegram.calendarBounds(c,d));return json(res,200,{first:result.first,last:result.last})}
+    const raw=url.searchParams.get('edges')||'';if(raw.length>400||!/^\d{1,10}(?:,\d{1,10}){27,31}$/.test(raw))throw safeError(400,'Invalid calendar month');
+    const edges=raw.split(',').map(Number);if(edges.some((v,i)=>!Number.isSafeInteger(v)||v<0||v>2147483647||(i&&(v-edges[i-1]<21*3600||v-edges[i-1]>27*3600))))throw safeError(400,'Invalid calendar boundaries');
+    const cursor=url.searchParams.get('cursor'),route='calendar:'+cm[1]+':'+raw,before=cursor?lookup(uid,cursor,route):edges.at(-1);
+    if(!edges.includes(before)||before<=edges[0])throw safeError(400,'Invalid calendar cursor');
+    const controller=new AbortController();const onClose=()=>controller.abort();res.once('close',onClose);
+    try{const result=await withAccount(uid,c=>telegram.calendarMonth(c,d,{edges,before,signal:controller.signal}));if(controller.signal.aborted||res.destroyed)return;return json(res,200,{days:result.days,nextCursor:result.next!=null?cap(uid,route,result.next):null})}finally{res.off('close',onClose)}
+   }
    const dm=path.match(/^\/api\/dialogs\/([\w-]{43})\/messages$/);
    if(dm){const d=lookup(uid,dm[1],'dialog'),q=bounded(url.searchParams.get('q')),direction=url.searchParams.get('direction')||'latest';if(!['oldest','latest'].includes(direction)||(q&&direction==='oldest'))throw safeError(400,'Invalid history direction');const rawStart=url.searchParams.get('dayStart'),rawEnd=url.searchParams.get('dayEnd');let dayStart,dayEnd;if(rawStart!==null||rawEnd!==null){if(q||direction!=='latest'||!/^\d{1,10}$/.test(rawStart||'')||!/^\d{1,10}$/.test(rawEnd||''))throw safeError(400,'Invalid calendar day');dayStart=Number(rawStart);dayEnd=Number(rawEnd);if(!Number.isSafeInteger(dayStart)||!Number.isSafeInteger(dayEnd)||dayStart<0||dayEnd>2147483647||dayEnd-dayStart<21*3600||dayEnd-dayStart>27*3600)throw safeError(400,'Invalid calendar day')}
  const route=dayStart!==undefined?path+':day:'+dayStart+':'+dayEnd:path+':'+direction+':'+q,opts={...page(uid,url,route),q,reverse:direction==='oldest',...(dayStart!==undefined?{dayStart,dayEnd}:{})};const p=await withAccount(uid,c=>telegram.messages(c,d,opts));return json(res,200,outputPage(uid,route,p.items.map(m=>messageView(uid,m,d)),p.next))}

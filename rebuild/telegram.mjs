@@ -84,6 +84,10 @@ export class TelegramAdapter{
   }
   const items=raw.map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}
  }
+ // Calendar metadata only. Sparse date probes skip every empty day without reading full histories.
+ async calendarBounds(c,d){const newest=(await c.getMessages(d.ref,{limit:1}))[0];if(!newest)return {first:null,last:null};const oldest=(await c.getMessages(d.ref,{limit:1,reverse:true}))[0];const first=Number(oldest?.date),last=Number(newest.date);if(!Number.isInteger(first)||!Number.isInteger(last)||first<0||last<first)throw Error('Calendar dates unavailable');return {first,last}}
+ async calendarMonth(c,d,{edges,before=edges.at(-1),signal}){const days=[];let probes=0;while(before>edges[0]&&probes<4){if(signal?.aborted)break;const m=(await c.getMessages(d.ref,{limit:1,offsetDate:before}))[0];probes++;if(signal?.aborted)break;if(!m){before=edges[0];break}const stamp=Number(m.date);if(!Number.isInteger(stamp)||stamp>=before)throw Error('Calendar date boundary unavailable');if(stamp<edges[0]){before=edges[0];break}const index=edges.findIndex((edge,i)=>i<edges.length-1&&stamp>=edge&&stamp<edges[i+1]);if(index<0)throw Error('Calendar date unavailable');days.push(index+1);before=edges[index];}
+ return {days,next:before>edges[0]&&!signal?.aborted?before:null}}
  async search(c,{q,offset=0,limit=30,kind}){
   const filtros={photo:Api.InputMessagesFilterPhotos,video:Api.InputMessagesFilterVideo,audio:Api.InputMessagesFilterMusic,voice:Api.InputMessagesFilterVoice,document:Api.InputMessagesFilterDocument,all:Api.InputMessagesFilterEmpty};
   const filter=new (filtros[kind]||Api.InputMessagesFilterEmpty)();

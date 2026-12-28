@@ -248,3 +248,17 @@ test('calendar request is a single bounded day and cursor cannot cross day or ac
  assert.equal((await f.request(path+day+'&cursor='+cursor,a)).status,200);
  }finally{await f.close();store.close()}
 });
+test('calendar activity metadata is scoped to account, bounded month and month-specific cursor',async()=>{
+ const store=new Store(':memory:',randomBytes(32)),adapter=mock(),edges=Array.from({length:32},(_,i)=>1700000000+i*86400);
+ adapter.calendarBounds=async()=>({first:edges[0]+1,last:edges.at(-1)-1});
+ adapter.calendarMonth=async(c,d,{edges,before})=>({days:[edges.indexOf(before)],next:edges[10]});
+ const f=await fixture(store,adapter);try{
+ const a=await f.sign('alice'),b=await f.sign('bob');store.set('alice',{session:'SYNTHETIC-SECRET-SESSION',account:{id:'100',name:'Alice'}});
+ const ds=await f.request('/api/dialogs',a),base='/api/dialogs/'+ds.data.items[0].id+'/calendar-';
+ assert.equal((await f.request(base+'bounds',b)).status,404);const bounds=await f.request(base+'bounds',a);assert.deepEqual(bounds.data,{first:edges[0]+1,last:edges.at(-1)-1});
+ const path=base+'month?edges='+encodeURIComponent(edges.join(','));assert.equal((await f.request(path,b)).status,404);assert.equal((await f.request(base+'month?edges=1,2',a)).status,400);
+ const one=await f.request(path,a);assert.deepEqual(one.data.days,[31]);assert.ok(one.data.nextCursor);
+ const other=base+'month?edges='+encodeURIComponent(edges.map(e=>e+86400).join(','))+'&cursor='+encodeURIComponent(one.data.nextCursor);assert.equal((await f.request(other,a)).status,404);
+ assert.deepEqual((await f.request(path+'&cursor='+encodeURIComponent(one.data.nextCursor),a)).data.days,[10]);
+ }finally{await f.close();store.close()}
+});
