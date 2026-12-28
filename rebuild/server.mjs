@@ -50,7 +50,12 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
     rate('auth:'+req.socket.remoteAddress,40);
     return await authHandler({request:req,response:res,url,issueSession,readSession:()=>session?.user??null,clearSession});
    }
-   if(path==='/api/me'&&method==='GET'){const user=session?.user,account=user&&store.get(user.id);return json(res,200,{user:user?{id:user.id,name:user.name}:null,telegram:{connected:!!account,...(account?{account:account.account}:{})},...(session?{csrf:session.csrf}:{}),configured:!!telegram.configured})}
+   if(path==='/api/access/unlock'&&method==='POST'){
+    if(req.headers.origin!==origin)throw safeError(403,'Origin rejected');if(session)throw safeError(409,'Already signed in');
+    rate('tablet-access-unlock',10);const input=await body(req),grant=store.authenticateAccess(input?.code);if(!grant)throw safeError(401,'Invalid access code');
+    const accessUser={id:grant.uid,name:'Tablet access'};const v=store.issue(accessUser,grant.version);setCookie(res,v.sid,43200);return json(res,200,{ok:true});
+   }
+   if(path==='/api/me'&&method==='GET'){const user=session?.user,account=user&&store.get(user.id);return json(res,200,{user:user?{id:user.id,name:user.name}:null,telegram:{connected:!!account,...(account?{account:account.account}:{})},...(session?{csrf:session.csrf,tabletAccess:!!session.access}:{}),configured:!!telegram.configured})}
    if(!path.startsWith('/api/')){
     if(method!=='GET'||!publicDir)throw safeError(404,'Not found');
     const root=realpathSync(publicDir),target=realpathSync(resolve(root,'.'+(path==='/'?'/index.html':path)));if(!target.startsWith(root+sep)||!statSync(target).isFile())throw safeError(404,'Not found');
@@ -60,6 +65,9 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    if(!session)throw safeError(401,'Sign in with Somniel');const user=session.user,uid=user.id;rate('api:'+uid,200);
    if(!['GET','HEAD'].includes(method)&&(!equal(req.headers['x-csrf-token'],session.csrf)||req.headers.origin!==origin))throw safeError(403,'CSRF or origin rejected');
    if(path==='/api/logout'&&method==='POST'){clearSession();return json(res,200,{ok:true})}
+   if(session.access&&(!['GET','HEAD'].includes(method)||path.startsWith('/api/telegram/')||path.startsWith('/api/access/')))throw safeError(403,'Tablet access is read-only');
+   if(path==='/api/access/create'&&method==='POST'){const input=await body(req);if(input?.consent!==true)throw safeError(400,'Explicit owner consent required');if(!store.get(uid))throw safeError(409,'Connect Telegram first');rate('tablet-access-create:'+uid,3);return json(res,200,{code:store.createAccess(uid)})}
+   if(path==='/api/access/revoke'&&method==='POST'){store.revokeAccess(uid);return json(res,200,{ok:true})}
    if(path==='/api/telegram/connect'&&method==='POST'){
     const data=await body(req);if(data?.consent!==true)throw safeError(400,'Explicit Telegram consent required');if(!telegram.configured)throw safeError(503,'Telegram developer configuration pending');
     if(store.get(uid))throw safeError(409,'Already connected');rate('connect:'+uid,4);

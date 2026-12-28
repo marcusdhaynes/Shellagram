@@ -9,7 +9,7 @@ const mutation=(path,method,body)=>api(path,{method,body});
 function resetSession(message=''){
  epoch++;viewEpoch++;dialogEpoch++;clearTimeout(timer);flow=null;csrf=null;me=null;polling=false;dialogs=[];dialogCursor=null;resultCursor=null;activeDialog=null;dialogBusy=false;resultBusy=false;
  $('dialogs').replaceChildren();$('results').replaceChildren();$('qr').removeAttribute('src');$('password').value='';
- show('workspace',false);show('settings',false);show('welcome');show('flow',false);show('connect',false);show('sign-in');text('welcome-error',message);text('connection','Not signed in');if($('account-dialog').open)$('account-dialog').close();
+ show('workspace',false);show('settings',false);show('welcome');show('flow',false);show('connect',false);show('sign-in');show('tablet-unlock');$('tablet-code').value='';$('tablet-generated').textContent='';text('welcome-error',message);text('connection','Not signed in');if($('account-dialog').open)$('account-dialog').close();
 }
 function dateLabel(value){if(value==null)return'';const n=typeof value==='number'&&value<1e12?value*1000:value;const d=new Date(n);return Number.isNaN(d.getTime())?'':d.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}
 function notice(value,isError=false){text('notice',value);$('notice').classList.toggle('error',isError)}
@@ -18,13 +18,18 @@ async function status(){
  try{
   const state=await api('/api/me');if(generation!==epoch)return;
   if(!state.user){resetSession();return;}
-  me=state;csrf=state.csrf||null;text('welcome-error','');text('connection',state.telegram?.connected?'Telegram connected':'Somniel signed in');show('sign-in',false);show('settings',!!state.telegram?.connected);
+  me=state;csrf=state.csrf||null;text('welcome-error','');text('connection',state.telegram?.connected?'Telegram connected':'Somniel signed in');show('sign-in',false);show('tablet-unlock',false);show('tablet-management',!state.tabletAccess);show('disconnect',!state.tabletAccess);show('tablet-logout',!!state.tabletAccess);show('settings',!!state.telegram?.connected);
   show('workspace',!!state.telegram?.connected);show('welcome',!state.telegram?.connected);show('flow',false);
   if(state.telegram?.connected){$('qr').removeAttribute('src');$('password').value='';flow=null;polling=false;show('connect',false);text('account-name',`${state.user.name||'Somniel account'} · ${state.telegram.account?.name||'Telegram account'}`);mode='chats';activeDialog=null;dialogs=[];dialogCursor=null;resultCursor=null;setMode('chats');await loadDialogs(true);}
   else {show('connect',!!state.configured);if(!state.configured)text('welcome-error','Telegram connection is not configured on this server.');$('consent').checked=false;$('start-connect').disabled=true;}
  }catch(e){if(generation===epoch){text('welcome-error',e.message);text('connection','Service unavailable');show('sign-in');}}
 }
 $('sign-in').onclick=()=>{location.assign('/api/login')};
+$('tablet-unlock').onsubmit=async e=>{e.preventDefault();const code=$('tablet-code').value.trim();$('tablet-code').value='';try{const r=await fetch('/api/access/unlock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});if(!r.ok)throw Error(r.status===429?'Too many attempts. Wait a minute.':'Access code was not accepted.');await status()}catch(e){text('welcome-error',e.message)}};
+$('tablet-generate').onclick=async()=>{if(!confirm('Enable read-only access to your Telegram cloud content for anyone who holds the private code? Keep it secure.'))return;try{const r=await mutation('/api/access/create','POST',{consent:true});text('tablet-generated',r.code)}catch(e){text('disconnect-error',e.message)}};
+$('tablet-revoke').onclick=async()=>{try{await mutation('/api/access/revoke','POST',{});text('tablet-generated','Tablet access revoked.')}catch(e){text('disconnect-error',e.message)}};
+$('tablet-logout').onclick=async()=>{try{await mutation('/api/logout','POST',{});resetSession()}catch(e){text('disconnect-error',e.message)}};
+$('account-dialog').addEventListener('close',()=>text('tablet-generated',''));
 $('consent').onchange=()=>{$('start-connect').disabled=!$('consent').checked};
 function eraseQr(){$('qr').removeAttribute('src');show('qr',false)}
 function applyFlow(state){
@@ -70,5 +75,5 @@ function drawMessage(msg){const node=el('article','message'+(msg.outgoing?' outg
  if(download){const link=el('a','','Download');link.href=download;link.download='';link.rel='noopener noreferrer';section.append(link)}
  node.append(section);
  }return node}
-addEventListener('pagehide',()=>{clearTimeout(timer);$('password').value='';eraseQr()});
+addEventListener('pagehide',()=>{clearTimeout(timer);$('tablet-code').value='';text('tablet-generated','');$('password').value='';eraseQr()});
 void status();

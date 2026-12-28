@@ -77,3 +77,37 @@ test('encrypted orphan cleanup is recovered after backend restart',async()=>{
  store=new Store(file,key);const adapter=mock();adapter.cleanupPending=async s=>adapter.revoked.push(s);const f=await fixture(store,adapter);
  try{await sleep(1100);assert.deepEqual(adapter.revoked,['PENDING-SECRET-KEY']);assert.equal(store.pendingDue().length,0)}finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('owner-enabled tablet access is private, read-only, account-scoped, durable, and revocable',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'shellagram-tablet-')),file=join(dir,'sessions.db'),key=randomBytes(32),adapter=mock();
+ let store=new Store(file,key),f=await fixture(store,adapter);
+ try{
+ const a=await f.sign('alice'),b=await f.sign('bob');
+ assert.equal((await f.request('/api/access/create',{...a,method:'POST',data:{consent:true}})).status,409);
+ store.set('alice',{session:'SYNTHETIC-SECRET-SESSION',account:{id:'100',name:'Alice'}});
+ assert.equal((await f.request('/api/access/create',{...a,method:'POST',data:{consent:false}})).status,400);
+ assert.equal((await f.request('/api/access/create',{...b,method:'POST',data:{consent:true}})).status,409);
+ assert.equal((await f.request('/api/dialogs')).status,401);
+ const created=await f.request('/api/access/create',{...a,method:'POST',data:{consent:true}});assert.equal(created.status,200);const code=created.data.code;assert.match(code,/^[A-Za-z0-9_-]{24}$/);
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code},site:'https://evil.example'})).status,403);
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:'bad'}})).status,401);
+ const unlocked=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(unlocked.status,200);assert.match(unlocked.h.get('set-cookie'),/Secure; HttpOnly/);
+ const cookie=unlocked.h.get('set-cookie').split(';')[0],me=await f.request('/api/me',{cookie});assert.equal(me.data.user.id,'alice');assert.equal(me.data.tabletAccess,true);assert.equal(me.data.telegram.connected,true);
+ const tablet={cookie,csrf:me.data.csrf};
+ assert.equal((await f.request('/api/dialogs',tablet)).status,200);
+ assert.equal((await f.request('/api/telegram/disconnect',{...tablet,method:'POST'})).status,403);
+ assert.equal((await f.request('/api/access/create',{...tablet,method:'POST',data:{consent:true}})).status,403);
+ assert.equal((await f.request('/api/access/revoke',{...tablet,method:'POST'})).status,403);
+ assert.equal((await f.request('/api/me',b)).data.telegram.connected,false);
+ await f.close();store.close();assert.equal(readFileSync(file).includes(Buffer.from(code)),false);
+ store=new Store(file,key);f=await fixture(store,adapter);
+ assert.equal((await f.request('/api/dialogs',tablet)).status,200);
+ const newCode=(await f.request('/api/access/create',{...a,method:'POST',data:{consent:true}})).data.code;assert.notEqual(code,newCode);
+ assert.equal((await f.request('/api/dialogs',tablet)).status,401);assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code}})).status,401);
+ assert.equal((await f.request('/api/access/revoke',{...a,method:'POST'})).status,200);
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:newCode}})).status,401);
+ assert.equal((await f.request('/api/me',a)).data.telegram.connected,true);
+ for(let i=0;i<8;i++)await f.request('/api/access/unlock',{method:'POST',data:{code:'x'}});
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:'x'}})).status,429);
+ }finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
+});
