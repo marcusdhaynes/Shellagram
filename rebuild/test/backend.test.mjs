@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHmac} from 'node:crypto';
 import {createServer,Store} from '../server.mjs';
 const origin='https://shellagram.example';
 const sleep=t=>new Promise(r=>setTimeout(r,t));
@@ -151,4 +151,39 @@ test('one private vault passphrase follows only explicitly enrolled accounts; un
  assert.equal((await f.request('/api/dialogs',tablet)).status,401);
  assert.equal((await f.request('/api/me',b)).data.telegram.connected,true);
  }finally{await f.close();store.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('approved phone codes bind to fresh verified Telegram accounts without another prompt, and fail closed for unrelated numbers or changed phone',async()=>{
+ const key=randomBytes(32),store=new Store(':memory:',key),adapter=mock();
+ const phones={'SYNTHETIC-ALICE':{id:'100',phone:'15550100001'},'SYNTHETIC-BOB':{id:'200',phone:'15550100002'},'SYNTHETIC-NEW':{id:'200',phone:'15550100001'},'SYNTHETIC-OTHER':{id:'200',phone:'15550100003'}};
+ adapter.verifiedSelf=async c=>phones[c.session];adapter.withClient=async(session,fn)=>fn({session});adapter.dialogs=async c=>({items:[{title:c.session,kind:'private'}],next:null});
+ const f=await fixture(store,adapter,{phoneAdminUid:'alice'});
+ const unlock=async(code)=>{const r=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(r.status,200);const cookie=r.h.get('set-cookie').split(';')[0],me=await f.request('/api/me',{cookie});return {cookie,csrf:me.data.csrf,id:me.data.user.id}};
+ try{
+ const a=await f.sign('alice'),b=await f.sign('bob'),c=await f.sign('charlie'),secret=randomBytes(32);
+ const derive=phone=>createHmac('sha256',secret).update('shellagram-phone-v1:'+phone).digest().subarray(0,12).toString('base64url');
+ const aCode=derive('15550100001'),bCode=derive('15550100002'),otherCode=derive('15550100003');
+ store.set('alice',{session:'SYNTHETIC-ALICE',account:{id:'100',name:'A'}});
+ assert.equal((await f.request('/api/access/phone/approve',{...b,method:'POST',data:{consent:true,phone:'15550100002',code:bCode}})).status,403);
+ assert.equal((await f.request('/api/access/phone/approve',{...a,method:'POST',data:{consent:false,phone:'15550100001',code:aCode}})).status,400);
+ assert.equal((await f.request('/api/access/phone/approve',{...a,method:'POST',data:{consent:true,phone:'+1 (555) 010-0001',code:aCode}})).data.active,true);
+ const first=await unlock(aCode);assert.equal(first.id,'alice');
+ assert.ok(!JSON.stringify((await f.request('/api/me',first)).data).includes('15550100001'));
+ assert.equal((await f.request('/api/access/phone/approve',{...first,method:'POST',data:{consent:true,phone:'15550100003',code:otherCode}})).status,403);
+ assert.equal((await f.request('/api/access/phone/approve',{...a,method:'POST',data:{consent:true,phone:'15550100002',code:bCode}})).status,200);
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:bCode}})).status,401);
+ // Simulate the ordinary MTProto QR authorization result on a newly selected device.
+ store.promote('bob','fixture',{session:'SYNTHETIC-BOB',verifiedPhone:'15550100002',account:{id:'200',name:'B'}});
+ const second=await unlock(bCode);assert.equal(second.id,'bob');assert.equal((await f.request('/api/dialogs',second)).data.items[0].title,'SYNTHETIC-BOB');
+ store.promote('charlie','fixture',{session:'SYNTHETIC-OTHER',verifiedPhone:'15550100003',account:{id:'200',name:'C'}});
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:otherCode}})).status,401);
+ // A recreated account with the same approved, verified number receives the same derived code.
+ store.promote('charlie','fixture-round2',{session:'SYNTHETIC-NEW',verifiedPhone:'15550100001',account:{id:'200',name:'C'}});
+ const replacement=await unlock(aCode);assert.equal(replacement.id,'charlie');assert.equal((await f.request('/api/dialogs',first)).status,401);
+ phones['SYNTHETIC-NEW'].phone='15550100003';
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:aCode}})).status,401);
+ assert.equal((await f.request('/api/dialogs',replacement)).status,401);
+ assert.equal((await f.request('/api/access/phone/revoke',{...a,method:'POST',data:{phone:'15550100002'}})).status,200);
+ assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:bCode}})).status,401);
+ }finally{await f.close();store.close()}
 });

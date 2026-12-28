@@ -47,7 +47,7 @@ export class TelegramAdapter{
     await wait(Math.max(250,Math.min(30000,latestExpiry-Date.now())));
    }
    if(!user||user.bot)throw Error('Authorization cancelled or unavailable');
-   authorized=true;return {session:client.session.save(),account:{id:text(user.id),name:[user.firstName,user.lastName].filter(Boolean).join(' ')||'Telegram account'}};
+   const verifiedPhone=typeof user.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(user.phone)?user.phone:null;authorized=true;return {session:client.session.save(),verifiedPhone,account:{id:text(user.id),name:[user.firstName,user.lastName].filter(Boolean).join(' ')||'Telegram account'}};
   }finally{
     signal.removeEventListener('abort',stop);try{client.removeEventHandler(update,raw)}catch{}
     if(!authorized){try{await client.invoke(new Api.updates.GetState());await client.invoke(new Api.auth.LogOut({}))}catch{/* durable pending cleanup retries after QR expiry */}}
@@ -55,6 +55,7 @@ export class TelegramAdapter{
   }
  }
  async withClient(session,callback){const client=this.client(session);try{await client.connect();await client.invoke(new Api.updates.GetState());return await callback(client)}catch(e){if(revoked(e))throw Object.assign(Error('Telegram authorization expired'),{status:409,expired:true});throw e}finally{await client.disconnect().catch(()=>{})}}
+ async verifiedSelf(c){const u=await c.getMe();return {id:text(u?.id),phone:typeof u?.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(u.phone)?u.phone:null}}
  async cleanupPending(session){const c=this.client(session);try{await c.connect();await c.invoke(new Api.updates.GetState());await c.invoke(new Api.auth.LogOut({}))}catch(e){if(!revoked(e)&&errCode(e)!=='AUTH_KEY_UNREGISTERED')throw e}finally{await c.disconnect().catch(()=>{})}}
  async disconnect(session){return this.withClient(session,c=>c.invoke(new Api.auth.LogOut({})))}
  dialog(d){

@@ -8,6 +8,7 @@ const assert=require('node:assert/strict');
  const server=createServer((req,res)=>{
  const u=new URL(req.url,'http://127.0.0.1'); const json=d=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(d))};
  if(u.pathname.startsWith('/api/')){
+ if(u.pathname==='/api/me'&&req.headers.cookie?.includes('admin-fixture=1'))return json({user:{id:'admin',name:'Synthetic admin'},telegram:{connected:true,account:{name:'Synthetic Telegram'}},csrf:'synthetic',configured:true,phoneAdmin:true,phoneApprovalCount:0});
  if(u.pathname==='/api/me'&&req.headers.cookie?.includes('tablet-fixture=1'))return json({user:{id:'test',name:'Tablet access'},telegram:{connected:true,account:{name:'Synthetic Telegram'}},csrf:'synthetic',configured:true,tabletAccess:true});
  if(u.pathname==='/api/me'&&req.headers.cookie?.includes('fresh-fixture=1'))return json({user:null,telegram:{connected:false},configured:true});
  if(u.pathname==='/api/access/unlock'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{if(JSON.parse(b).code!=='abcdefghijklmnopqrstuvwxyz'.slice(0,16)){res.statusCode=401;return json({error:'Invalid'})}res.setHeader('Set-Cookie','tablet-fixture=1; Path=/; HttpOnly');json({ok:true})});return;}
@@ -18,6 +19,7 @@ const assert=require('node:assert/strict');
  if(u.pathname==='/api/telegram/connect/synthetic/password'){phase='connected';connected=true;return json({flowId:'synthetic',state:'connected'})}
  if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'}]});
  if(u.pathname.includes('/messages')||u.pathname==='/api/files'||u.pathname==='/api/search')return json({items:[{id:'1',text:'Synthetic message',sender:'Person',date:1700000000,media:{kind:'document',name:'Private attachment',protected:true,downloadUrl:'/api/forbidden'}},{id:'2',text:'<script>alert(1)</script>',media:{kind:'document',name:'File A',downloadUrl:'/api/media/a'}}]});
+ if(u.pathname==='/api/access/phone/approve')return json({ok:true,count:1,active:true});
  if(u.pathname==='/api/access/create')return json({code:'FixturePhrase123'});
  if(u.pathname==='/api/access/invite')return json({code:'FixtureEnrollment1234567'});
  if(u.pathname==='/api/telegram/disconnect'){connected=false;deleted=true;return json({ok:true})}
@@ -47,7 +49,11 @@ const assert=require('node:assert/strict');
  await tabletPage.locator('#tablet-code').waitFor();await tabletPage.locator('#tablet-code').fill('wrong');await tabletPage.getByRole('button',{name:'Unlock',exact:true}).click();await tabletPage.getByText('Passphrase was not accepted.').waitFor();
  await tabletPage.locator('#tablet-code').fill('abcdefghijklmnopqrstuvwxyz'.slice(0,16));await tabletPage.getByRole('button',{name:'Unlock',exact:true}).click();await tabletPage.getByRole('button',{name:/Saved Messages/}).waitFor();
  await tabletPage.getByRole('button',{name:'Account',exact:true}).click();assert.equal(await tabletPage.locator('#tablet-management').isVisible(),false);assert.equal(await tabletPage.locator('#disconnect').isVisible(),false);assert.equal(await tabletPage.locator('#tablet-logout').isVisible(),true);
- await tabletContext.close();console.log('PASS clean tablet private access, wrong code rejected, no account management controls.');
+ await tabletContext.close();
+ const adminContext=await browser.newContext();await adminContext.addCookies([{name:'admin-fixture',value:'1',url:'http://127.0.0.1:'+server.address().port}]);const adminPage=await adminContext.newPage();await adminPage.goto('http://127.0.0.1:'+server.address().port);
+ await adminPage.getByRole('button',{name:'Account',exact:true}).click();assert.equal(await adminPage.locator('#tablet-management').isVisible(),false);
+ await adminPage.locator('#approved-phone').fill('+1 555 010 0001');await adminPage.locator('#approved-code').fill('FixturePhrase123');await adminPage.getByRole('button',{name:'Approve phone',exact:true}).click();await adminPage.getByText('1 approved number(s). Current account is ready for tablet access.').waitFor();assert.equal(await adminPage.locator('#approved-code').inputValue(),'');await adminContext.close();console.log('PASS owner phone approval interface.');
+ console.log('PASS clean tablet private access, wrong code rejected, no account management controls.');
  console.log('PASS synthetic Chromium desktop/mobile: consent, QR, 2FA, chats, files, search, protected media, safe rendering and disconnect.');
  }finally{await browser?.close();server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
