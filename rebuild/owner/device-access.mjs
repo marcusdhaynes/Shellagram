@@ -33,7 +33,20 @@ export function openDeviceAccess({filename,key,grantTag,grantProfile,now=Date.no
  function session(token){if(!opaque(token))return null;const id=mac('browser',token),r=q('SELECT * FROM device_browsers WHERE id=? AND active=1 AND expires>?').get(id,now());if(!r)return null;const a=open(id,r.payload);return {...a,id,context:token};}
  async function verify(token){try{const s=session(token);if(!s||!await current(s,s.tag))return null;if(s.kind==='tablet'){const g=q('SELECT lookup FROM device_grants WHERE uid=?').get(s.uid);if(!g||s.lookup!==g.lookup)return null;}return s;}catch{return null;}}
  async function verifyOwner(token){const s=await verify(token);if(!s)return null;return {...selectOwner(s),deviceKind:s.kind};}
- async function unlock(passphrase){if(!codeShape(passphrase))deny();prune();const r=q('SELECT * FROM device_grants WHERE lookup=?').get(mac('passphrase',passphrase));if(!r)deny();const g=open('grant:'+r.uid,r.payload);if(!codeShape(g.passphrase)||!timingSafeEqual(Buffer.from(g.passphrase),Buffer.from(passphrase))||!await current(g,g.tag))deny();const o=selectOwner(g),token=rnd(),id=mac('browser',token);q('INSERT INTO device_browsers VALUES(?,NULL,?,?,1)').run(id,seal(id,{...o,binding:rnd(),tag:g.tag,lookup:r.lookup,kind:'tablet',csrf:rnd()}),now()+ttl);return token;}
+ async function unlock(input){
+  // Accept the number as people actually type it: +1..., spaces, dashes,
+  // parentheses, or the 10-digit national form without the country code.
+  // The stored passphrase remains the full international digits.
+  if(typeof input!=='string'||input.length>32)deny();
+  const digits=input.replace(/[^0-9]/g,'');if(!codeShape(digits))deny();prune();
+  let r=q('SELECT * FROM device_grants WHERE lookup=?').get(mac('passphrase',digits));
+  if(!r&&digits.length>=10){ // national form: match a grant whose full number ends with the entered digits
+   const matches=q('SELECT * FROM device_grants').all().filter(row=>{try{const g=open('grant:'+row.uid,row.payload);return codeShape(g.passphrase)&&g.passphrase.length>digits.length&&g.passphrase.endsWith(digits);}catch{return false;}});
+   if(matches.length===1)r=matches[0];
+  }
+  if(!r)deny();const g=open('grant:'+r.uid,r.payload);
+  if(!codeShape(g.passphrase)||!(g.passphrase===digits||(digits.length>=10&&g.passphrase.endsWith(digits)))||!await current(g,g.tag))deny();
+  const o=selectOwner(g),token=rnd(),id=mac('browser',token);q('INSERT INTO device_browsers VALUES(?,NULL,?,?,1)').run(id,seal(id,{...o,binding:rnd(),tag:g.tag,lookup:r.lookup,kind:'tablet',csrf:rnd()}),now()+ttl);return token;}
  async function passphrase(token){const s=await verify(token);if(!s||s.kind!=='laptop')deny();
   // Source the number from the linked Telegram account itself (verifiedSelf
   // via grantProfile), not only the stored grant: grants minted before the

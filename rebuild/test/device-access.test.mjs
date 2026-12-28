@@ -31,3 +31,11 @@ test('passphrase refreshes from linked Telegram account when stored grant is sta
  digits='15551230009';assert.equal(await a.passphrase(l),'15551230009');
  assert.ok(await a.unlock('15551230009'));await assert.rejects(()=>a.unlock('15551230001'));
 });
+
+test('unlock accepts typed phone formats: +country, separators, national form',async t=>{
+ const one=owner('94b09f74-0e3c-4a20-876a-633165fed987','111');const tag=rnd();
+ const a=openDeviceAccess({filename:':memory:',key:randomBytes(32),grantTag:async()=>tag,grantProfile:async()=>({tag,digits:'15551230001'})});t.after(()=>a.close());
+ const f=rnd(),l=a.stage(one,f);await a.activate(one,f);
+ for(const typed of ['15551230001','+15551230001','+1 555-123-0001','(555) 123-0001','5551230001','555.123.0001'])assert.ok(await a.unlock(typed),typed);
+ await assert.rejects(()=>a.unlock('5551230002'));await assert.rejects(()=>a.unlock('+15551230002'));await assert.rejects(()=>a.unlock('1230001'));
+});
