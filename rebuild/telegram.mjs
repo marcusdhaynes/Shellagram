@@ -72,7 +72,7 @@ export class TelegramAdapter{
   if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':'document'}
   return {ref:m.id,text:text(m.message),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,ref:m.id}:undefined}
  }
- async messages(c,d,{offset=0,limit=30,q=''}){const opts={limit:limit+1,offsetId:offset};if(q)opts.search=q;const ms=await c.getMessages(d.ref,opts);const items=ms.slice(0,limit).map(m=>this.message(m,d));if(!offset&&!q&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}}
+ async messages(c,d,{offset=0,limit=30,q='',reverse=false}){const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{})};if(q)opts.search=q;const ms=await c.getMessages(d.ref,opts);const items=ms.slice(0,limit).map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}}
  async search(c,{q,offset=0,limit=30,kind}){
   const filtros={photo:Api.InputMessagesFilterPhotos,video:Api.InputMessagesFilterVideo,audio:Api.InputMessagesFilterMusic,voice:Api.InputMessagesFilterVoice,document:Api.InputMessagesFilterDocument,all:Api.InputMessagesFilterEmpty};
   const filter=new (filtros[kind]||Api.InputMessagesFilterEmpty)();

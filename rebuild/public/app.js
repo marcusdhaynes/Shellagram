@@ -3,13 +3,13 @@ const $=id=>document.getElementById(id);
 const show=(id,on=true)=>{$(id).hidden=!on};
 const text=(id,value)=>{$(id).textContent=String(value??'')};
 const el=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n};
-let me=null,csrf=null,flow=null,timer=null,polling=false,epoch=0,viewEpoch=0,dialogEpoch=0,dialogs=[],dialogCursor=null,resultCursor=null,activeDialog=null,mode='chats',activeQuery='',dialogBusy=false,resultBusy=false;
+let me=null,csrf=null,flow=null,timer=null,polling=false,epoch=0,viewEpoch=0,dialogEpoch=0,dialogs=[],dialogCursor=null,resultCursor=null,activeDialog=null,mode='chats',activeQuery='',dialogBusy=false,resultBusy=false,historyDirection='latest',historyScrollAfter=0,historyRetry=false;
 const api=createApi({csrf:()=>csrf,onExpired:()=>resetSession('Session expired. Please sign in again.')});
 const mutation=(path,method,body)=>api(path,{method,body});
 function resetSession(message=''){
  epoch++;viewEpoch++;dialogEpoch++;clearTimeout(timer);flow=null;csrf=null;me=null;polling=false;dialogs=[];dialogCursor=null;resultCursor=null;activeDialog=null;dialogBusy=false;resultBusy=false;
  $('dialogs').replaceChildren();$('results').replaceChildren();$('qr').removeAttribute('src');$('password').value='';
- show('workspace',false);show('settings',false);show('welcome');show('flow',false);show('connect',false);show('sign-in');show('tablet-unlock');$('tablet-code').value='';$('tablet-generated').textContent='';text('welcome-error',message);text('connection','Not signed in');if($('account-dialog').open)$('account-dialog').close();
+ $('workspace').classList.remove('history-view');show('history-jump',false);show('history-retry',false);show('workspace',false);show('settings',false);show('welcome');show('flow',false);show('connect',false);show('sign-in');show('tablet-unlock');$('tablet-code').value='';$('tablet-generated').textContent='';text('welcome-error',message);text('connection','Not signed in');if($('account-dialog').open)$('account-dialog').close();
 }
 function dateLabel(value){if(value==null)return'';const n=typeof value==='number'&&value<1e12?value*1000:value;const d=new Date(n);return Number.isNaN(d.getTime())?'':d.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}
 function notice(value,isError=false){text('notice',value);$('notice').classList.toggle('error',isError)}
@@ -57,7 +57,9 @@ $('cancel').onclick=async()=>{clearTimeout(timer);const id=flow;flow=null;eraseQ
 async function loadAccountPassphrase(){const owner=me?.user?.id;if(!owner||!me.phoneMasterEnabled||me.tabletAccess)return;text('account-phone','Loading…');text('account-passphrase','Loading…');try{const result=await api('/api/access/phone/passphrase');if(me?.user?.id===owner&&$('account-dialog').open){text('account-phone',typeof result.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(result.phone)?'+'+result.phone:'Unavailable');text('account-passphrase',result.passphrase)}}catch(e){if(me?.user?.id===owner&&$('account-dialog').open){text('account-phone','Unavailable');text('account-passphrase',e.message)}}}
 $('settings').onclick=()=>{$('account-dialog').showModal();void loadAccountPassphrase()};
 $('disconnect').onclick=async()=>{if(!confirm('Disconnect Telegram from this Somniel account on all devices?'))return;$('disconnect').disabled=true;try{await mutation('/api/telegram/disconnect','POST',{});$('account-dialog').close();resetSession();await status()}catch(e){text('disconnect-error',e.message)}finally{$('disconnect').disabled=false}};
-function setMode(next){mode=next;viewEpoch++;resultBusy=false;resultCursor=null;activeDialog=null;activeQuery='';$('results').replaceChildren();show('more-results',false);notice('');for(const name of ['chats','files','search'])$(name+'-tab').setAttribute('aria-pressed',String(name===mode));show('sidebar-content',mode==='chats');show('search-form',mode==='search');show('file-form',mode==='files');
+function isHistory(){return mode==='chats'&&!!activeDialog&&!activeQuery}
+function setHistoryLayout(){const on=isHistory();$('workspace').classList.toggle('history-view',on);show('history-jump',on);show('history-retry',false);$('results').tabIndex=on?0:-1;historyRetry=false;}
+function setMode(next){mode=next;viewEpoch++;resultBusy=false;resultCursor=null;activeDialog=null;activeQuery='';historyDirection='latest';setHistoryLayout();$('results').replaceChildren();show('more-results',false);notice('');for(const name of ['chats','files','search'])$(name+'-tab').setAttribute('aria-pressed',String(name===mode));show('sidebar-content',mode==='chats');show('search-form',mode==='search');show('file-form',mode==='files');
  $('workspace').classList.toggle('detail',mode!=='chats');if(mode==='chats'){text('content-title','Your conversations');text('content-subtitle','Select a conversation to open its cloud history.');drawDialogs();}
  if(mode==='files'){text('content-title','Cloud files');text('content-subtitle','Browse accessible attachments.');void loadResults(true)}
  if(mode==='search'){text('content-title','Search messages');text('content-subtitle','Search authorized Telegram cloud conversations.');$('query').value='';$('query').placeholder='Search cloud messages';$('query').focus()}}
@@ -66,12 +68,41 @@ $('back').onclick=()=>{setMode('chats');$('chats-tab').focus()};
 function drawDialogs(){const f=$('dialog-filter').value.toLocaleLowerCase().trim();const list=$('dialogs');list.replaceChildren();for(const d of dialogs){if(f&&!String(d.title||'').toLocaleLowerCase().includes(f))continue;const item=el('div');item.setAttribute('role','listitem');const btn=el('button','dialog-row');btn.type='button';btn.setAttribute('aria-current',String(activeDialog?.id===d.id));const avatar=el('span','avatar',String(d.title||'?').slice(0,1).toUpperCase());avatar.setAttribute('aria-hidden','true');const copy=el('span','dialog-copy');copy.append(el('span','dialog-title',d.title||'Conversation'),el('span','clip',[d.kind,d.preview].filter(Boolean).join(' · ')));btn.append(avatar,copy);if(Number(d.unread)>0)btn.append(el('span','badge',d.unread));btn.onclick=()=>openDialog(d);item.append(btn);list.append(item)}show('more-dialogs',!!dialogCursor);$('more-dialogs').disabled=dialogBusy;}
 async function loadDialogs(reset=false){if(dialogBusy&&!reset)return;const generation=reset?++dialogEpoch:dialogEpoch;dialogBusy=true;if(reset){dialogs=[];dialogCursor=null;}drawDialogs();try{const data=await api('/api/dialogs?'+query({cursor:dialogCursor,limit:40}));if(generation!==dialogEpoch||!me?.telegram?.connected)return;const seen=new Set(dialogs.map(d=>String(d.id)));for(const item of data.items||[])if(!seen.has(String(item.id))){seen.add(String(item.id));dialogs.push(item);}dialogCursor=data.nextCursor||null;}catch(e){if(generation===dialogEpoch)notice(e.message,true);}finally{if(generation===dialogEpoch){dialogBusy=false;drawDialogs()}}}
 $('dialog-filter').oninput=drawDialogs;$('more-dialogs').onclick=()=>loadDialogs();
-function openDialog(d){viewEpoch++;resultBusy=false;mode='chats';activeDialog=d;activeQuery='';resultCursor=null;$('workspace').classList.add('detail');text('content-title',d.title||'Conversation');text('content-subtitle',d.kind||'Cloud history');show('search-form');$('query').value='';$('query').placeholder='Search this conversation';show('file-form',false);drawDialogs();void loadResults(true)}
-$('search-form').onsubmit=e=>{e.preventDefault();activeQuery=$('query').value.trim();viewEpoch++;resultBusy=false;void loadResults(true)};
+function openDialog(d){viewEpoch++;resultBusy=false;mode='chats';activeDialog=d;activeQuery='';resultCursor=null;historyDirection='latest';setHistoryLayout();$('workspace').classList.add('detail');text('content-title',d.title||'Conversation');text('content-subtitle',d.kind||'Cloud history');show('search-form');$('query').value='';$('query').placeholder='Search this conversation';show('file-form',false);drawDialogs();void loadResults(true)}
+$('search-form').onsubmit=e=>{e.preventDefault();activeQuery=$('query').value.trim();viewEpoch++;resultBusy=false;historyDirection='latest';setHistoryLayout();void loadResults(true)};
 $('file-kind').onchange=()=>{viewEpoch++;resultBusy=false;void loadResults(true)};
 $('more-results').onclick=()=>loadResults();
-function resultPath(){const params={cursor:resultCursor,limit:40};if(mode==='files')return '/api/files?'+query({...params,kind:$('file-kind').value});if(mode==='search')return '/api/search?'+query({...params,q:activeQuery});if(activeDialog)return '/api/dialogs/'+encodePath(activeDialog.id)+'/messages?'+query({...params,q:activeQuery});return null}
-async function loadResults(reset=false){if(resultBusy&&!reset)return;const generation=viewEpoch;resultBusy=true;if(reset){resultCursor=null;$('results').replaceChildren();}const path=resultPath();if(!path){resultBusy=false;return}notice('Loading…');$('more-results').disabled=true;try{const data=await api(path);if(generation!==viewEpoch||!me?.telegram?.connected)return;const list=$('results');for(const item of data.items||[])list.append(drawMessage(item));resultCursor=data.nextCursor||null;notice(list.childElementCount?'':'No matching cloud content.');show('more-results',!!resultCursor);}catch(e){if(generation===viewEpoch)notice(e.message,true)}finally{if(generation===viewEpoch){resultBusy=false;$('more-results').disabled=false}}}
+function resultPath(){const params={cursor:resultCursor,limit:40};if(mode==='files')return '/api/files?'+query({...params,kind:$('file-kind').value});if(mode==='search')return '/api/search?'+query({...params,q:activeQuery});if(activeDialog)return '/api/dialogs/'+encodePath(activeDialog.id)+'/messages?'+query({...params,q:activeQuery,direction:isHistory()&&historyDirection==='oldest'?'oldest':undefined});return null}
+function jumpHistory(direction){if(!isHistory())return;viewEpoch++;resultBusy=false;historyDirection=direction;historyRetry=false;void loadResults(true)}
+$('jump-oldest').onclick=()=>jumpHistory('oldest');$('jump-latest').onclick=()=>jumpHistory('latest');
+$('history-retry').onclick=()=>{historyRetry=false;void loadResults(!$('results').childElementCount)};
+function historyEdge(){const list=$('results');return historyDirection==='latest'?list.scrollTop<=180:list.scrollHeight-list.clientHeight-list.scrollTop<=180}
+$('results').addEventListener('scroll',()=>{if(isHistory()&&resultCursor&&!resultBusy&&!historyRetry&&Date.now()>=historyScrollAfter&&historyEdge())void loadResults()},{passive:true});
+$('results').addEventListener('wheel',e=>{if(isHistory()&&resultCursor&&!resultBusy&&!historyRetry&&Date.now()>=historyScrollAfter&&historyEdge()&&((historyDirection==='latest'&&e.deltaY<0)||(historyDirection==='oldest'&&e.deltaY>0)))void loadResults()},{passive:true});
+async function loadResults(reset=false){
+ if(resultBusy&&!reset)return;
+ const generation=viewEpoch,history=isHistory(),direction=historyDirection,list=$('results');resultBusy=true;
+ if(reset){resultCursor=null;list.replaceChildren();historyRetry=false;show('history-retry',false);}
+ const path=resultPath();if(!path){resultBusy=false;return}
+ notice('Loading…');$('more-results').disabled=true;
+ $('jump-oldest').disabled=true;$('jump-latest').disabled=true;
+ try{
+  const data=await api(path);if(generation!==viewEpoch||!me?.telegram?.connected)return;
+  const items=data.items||[],previousHeight=list.scrollHeight,previousTop=list.scrollTop;
+  const fragment=document.createDocumentFragment();
+  if(history&&direction==='latest'){for(const item of [...items].reverse())fragment.append(drawMessage(item));list.prepend(fragment)}
+  else{for(const item of items)fragment.append(drawMessage(item));list.append(fragment)}
+  resultCursor=data.nextCursor||null;
+  historyRetry=false;show('history-retry',false);show('more-results',!history&&!!resultCursor);
+  if(history){
+   historyScrollAfter=Date.now()+350;
+   if(reset)list.scrollTop=direction==='latest'?list.scrollHeight:0;
+   else if(direction==='latest')list.scrollTop=previousTop+Math.max(0,list.scrollHeight-previousHeight);
+  }
+  notice(!list.childElementCount?'No matching cloud content.':history?(resultCursor?(direction==='latest'?'Scroll up for earlier messages.':'Scroll down for newer messages.'):(direction==='latest'?'Beginning of conversation.':'End of conversation.')):'');
+ }catch(e){if(generation===viewEpoch){notice(e.message,true);if(history){historyRetry=true;show('history-retry');show('more-results',false)}}}
+ finally{if(generation===viewEpoch){resultBusy=false;$('more-results').disabled=false;$('jump-oldest').disabled=false;$('jump-latest').disabled=false}}
+}
 function drawMessage(msg){const node=el('article','message'+(msg.outgoing?' outgoing':''));node.setAttribute('role','listitem');const meta=el('div','message-meta');meta.append(el('span','',msg.dialogTitle||msg.sender|| (msg.outgoing?'You':'')),el('time','',dateLabel(msg.date)));node.append(meta);if(msg.text)node.append(el('p','message-text',msg.text));const media=msg.media;if(media){const section=el('div','attachment');section.append(el('strong','',media.name||media.kind||'Attachment'));if(!mediaAllowed(media)){section.append(el('small','','This attachment is protected or temporary and cannot be retrieved.'));node.append(section);return node;}
  const size=formatSize(media.size);if(size)section.append(el('small','',size));const preview=safeMediaUrl(media.previewUrl),download=safeMediaUrl(media.downloadUrl);
  // Previews use only an authenticated, same-origin API path. Never embed arbitrary documents or HTML.

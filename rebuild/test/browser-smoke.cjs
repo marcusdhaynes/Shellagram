@@ -17,7 +17,9 @@ const assert=require('node:assert/strict');
  if(u.pathname==='/api/telegram/connect'&&req.method==='POST'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{consent=JSON.parse(b).consent===true;json({flowId:'synthetic',state:'qr',qrDataUrl:'data:image/png;base64,iVBORw0KGgo='})});return}
  if(u.pathname==='/api/telegram/connect/synthetic'){if(phase==='connected')connected=true;return json({flowId:'synthetic',state:phase})}
  if(u.pathname==='/api/telegram/connect/synthetic/password'){phase='connected';connected=true;return json({flowId:'synthetic',state:'connected'})}
- if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'}]});
+ if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'},{id:'3',title:'Long synthetic chat',kind:'private'}]});
+ if(u.pathname==='/api/dialogs/3/messages'){const oldest=u.searchParams.get('direction')==='oldest',offset=Number(u.searchParams.get('cursor')||0),limit=Number(u.searchParams.get('limit')||40),total=125;
+ const count=Math.min(limit,total-offset),items=Array.from({length:count},(_,i)=>{const n=oldest?offset+i+1:total-offset-i;return {id:String(n),text:'History record '+n,sender:'Fixture',date:1700000000+n}});return json({items,nextCursor:offset+count<total?String(offset+count):null});}
  if(u.pathname.includes('/messages')||u.pathname==='/api/files'||u.pathname==='/api/search')return json({items:[{id:'1',text:'Synthetic message',sender:'Person',date:1700000000,media:{kind:'document',name:'Private attachment',protected:true,downloadUrl:'/api/forbidden'}},{id:'2',text:'<script>alert(1)</script>',media:{kind:'document',name:'File A',downloadUrl:'/api/media/a'}}]});
  if(u.pathname==='/api/access/phone/master')return json({ok:true,configured:true});
  if(u.pathname==='/api/access/phone/passphrase')return json({passphrase:'FixturePhrase123',phone:'15550100001'});
@@ -40,6 +42,15 @@ const assert=require('node:assert/strict');
  phase='password';await page.locator('#password').waitFor();await page.locator('#password').fill('synthetic-2fa');await page.getByRole('button',{name:'Verify',exact:true}).click();
  await page.getByRole('button',{name:/Saved Messages/}).click();await page.getByText('Synthetic message').waitFor();
  assert.equal(await page.locator('a[href="/api/forbidden"]').count(),0);assert.equal(await page.locator('a[href="/api/media/a"]').count(),1);assert.equal(await page.locator('#dialogs img').count(),0);
+ await page.getByRole('button',{name:/Long synthetic chat/}).click();await page.getByText('History record 125',{exact:true}).waitFor();
+ assert.equal(await page.locator('#more-results').isVisible(),false);assert.equal(await page.locator('#results article').count(),40);
+ assert.match(await page.locator('#results article').first().textContent(),/History record 86$/);
+ await page.waitForTimeout(500);assert.equal(await page.locator('#results article').count(),40);
+ await page.locator('#results').evaluate(n=>{n.scrollTop=0});await page.getByText('History record 46',{exact:true}).waitFor();assert.equal(await page.locator('#results article').count(),80);
+ await page.getByRole('button',{name:'Jump to oldest message'}).click();await page.getByText('History record 1',{exact:true}).waitFor();assert.equal(await page.locator('#results article').count(),40);
+ await page.waitForTimeout(500);await page.locator('#results').evaluate(n=>{n.scrollTop=n.scrollHeight});await page.getByText('History record 80',{exact:true}).waitFor();assert.equal(await page.locator('#results article').count(),80);
+ await page.getByRole('button',{name:'Jump to newest message'}).click();await page.getByText('History record 125',{exact:true}).waitFor();assert.equal(await page.locator('#results article').count(),40);
+ console.log('PASS chronological history, bounded scroll pagination and direct oldest/latest jumps.');
  await page.getByRole('button',{name:'Files',exact:true}).click();await page.getByText('Cloud files').waitFor();await page.locator('#file-kind').selectOption('document');await page.getByText('Synthetic message').waitFor();
  await page.getByRole('button',{name:'Search',exact:true}).first().click();await page.locator('#query').fill('synthetic');await page.locator('#search-form button').click();await page.getByText('Synthetic message').waitFor();
  await page.setViewportSize({width:390,height:780});await page.getByRole('button',{name:'Return to conversation list'}).click();await page.getByRole('button',{name:/Saved Messages/}).click();await page.getByText('Synthetic message').waitFor();assert.equal(await page.locator('#sidebar-content').isVisible(),false);

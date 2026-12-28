@@ -214,3 +214,21 @@ test('one private key derives a code at ordinary explicit Telegram authorization
  assert.equal((await f.request('/api/me',b)).data.telegram.connected,true);
  }finally{await f.close();store.close()}
 });
+
+test('oldest history is paginated within the same authorized chat and direction',async()=>{
+ const store=new Store(':memory:',randomBytes(32)),adapter=mock(),calls=[];
+ adapter.messages=async(c,d,opts)=>{calls.push(opts);return {items:[{ref:opts.reverse?1:100,text:opts.reverse?'first':'latest'}],next:opts.reverse?1:100}};
+ const f=await fixture(store,adapter);try{
+ const a=await f.sign('alice'),b=await f.sign('bob');
+ store.set('alice',{session:'SYNTHETIC-SECRET-SESSION',account:{id:'100',name:'Alice'}});
+ const list=await f.request('/api/dialogs',a),path='/api/dialogs/'+list.data.items[0].id+'/messages';
+ assert.equal((await f.request(path+'?direction=oldest',b)).status,404);
+ const first=await f.request(path+'?direction=oldest&limit=40',a);assert.equal(first.status,200);assert.equal(first.data.items[0].text,'first');assert.deepEqual(calls.at(-1),{offset:0,limit:40,q:'',reverse:true});
+ const encoded=encodeURIComponent(first.data.nextCursor);
+ assert.equal((await f.request(path+'?cursor='+encoded,a)).status,404);
+ const next=await f.request(path+'?direction=oldest&cursor='+encoded,a);assert.equal(next.status,200);assert.equal(calls.at(-1).offset,1);
+ assert.equal((await f.request(path+'?direction=invalid',a)).status,400);
+ assert.equal((await f.request(path+'?direction=oldest&q=foo',a)).status,400);
+ const latest=await f.request(path,a);assert.equal(latest.data.items[0].text,'latest');assert.equal(calls.at(-1).reverse,false);
+ }finally{await f.close();store.close()}
+});
