@@ -1,6 +1,8 @@
 // App-local runtime. Own direct sign-in + browser-scoped owner viewer. The only
 // cross-app endpoint accepts scoped signed assertions; never Supabase tokens.
 import {createServer} from 'node:http';
+import {createHmac} from 'node:crypto';
+import {openDeviceAccess} from '../../owner/device-access.mjs';
 import {resolve} from 'node:path';
 import {openOwnerIntentAuthority} from './authority.mjs';
 import {createOwnerIntentHttp} from './http.mjs';
@@ -15,14 +17,15 @@ const issuer=project+'/auth/v1',data=required('OWNER_DATA_DIR'),clients=JSON.par
 if(!Object.keys(clients).length)throw Error('No registered originating app callbacks');
 const identity=openOwnerIdentity({filename:resolve(data,'owner-identity.sqlite'),key:key('OWNER_IDENTITY_KEY'),issuer,publishableKey,maxAgeMs:43200000,cacheMs:2000});
 const telegram=new TelegramAdapter({apiId:Number(required('TELEGRAM_API_ID')),apiHash:required('TELEGRAM_API_HASH')});
-let authority;
-const service=openOwnerOnlyTelegram({filename:resolve(data,'owner-connections.sqlite'),key:key('OWNER_CONNECTION_KEY'),telegram,stageOnly:true,allowDirectOwnerStart:true,allowOfficialTwoStep:true,
- verifyPrivateService:v=>v===privateContext,verifyOwner:async v=>authority.verifyPendingOwner(v)||identity.verifyOwner(v)});
+let authority,service;
+const deviceAccess=openDeviceAccess({filename:resolve(data,'owner-device-access.sqlite'),key:createHmac('sha256',key('OWNER_BROWSER_KEY')).update('shellagram-device-access-v1').digest(),grantTag:owner=>service.privateGrantTag({owner,serviceContext:privateContext})});
+service=openOwnerOnlyTelegram({filename:resolve(data,'owner-connections.sqlite'),key:key('OWNER_CONNECTION_KEY'),telegram,stageOnly:true,allowDirectOwnerStart:true,allowOfficialTwoStep:true,
+ verifyPrivateService:v=>v===privateContext,verifyOwner:async v=>authority.verifyPendingOwner(v)||await deviceAccess.verifyOwner(v)||identity.verifyOwner(v)});
 authority=openOwnerIntentAuthority({filename:resolve(data,'owner-intents.sqlite'),publicJwk:JSON.parse(required('OWNER_INTENT_EDGE_PUBLIC_JWK')),issuer:project,clients,privateContext,
  checkExisting:owner=>service.checkExistingForIntent({owner,serviceContext:privateContext}),
- activateStaged:v=>service.finalizeStaged({...v,serviceContext:privateContext}),revokeStaged:v=>service.revokeStaged({...v,serviceContext:privateContext})});
-const intent=createOwnerIntentHttp({origin,authority,ownerService:service,privateContext});
-const entry=openOwnerEntry({origin,filename:resolve(data,'owner-browser.sqlite'),key:key('OWNER_BROWSER_KEY'),identity,ownerService:service,privateServiceContext:privateContext,sessionTtlMs:43200000,
+ activateStaged:v=>service.finalizeStaged({...v,serviceContext:privateContext}),activateBrowser:v=>deviceAccess.activate(v.owner,v.flow),revokeStaged:v=>service.revokeStaged({...v,serviceContext:privateContext})});
+const intent=createOwnerIntentHttp({origin,authority,ownerService:service,privateContext,deviceAccess});
+const entry=openOwnerEntry({origin,filename:resolve(data,'owner-browser.sqlite'),key:key('OWNER_BROWSER_KEY'),identity,ownerService:service,privateServiceContext:privateContext,deviceAccess,sessionTtlMs:43200000,
  viewer:{publicDir:process.env.PUBLIC_DIR||resolve('public'),telegram,allowDirectOwnerStart:true}});
 const server=createServer(async(req,res)=>{
  try{const parsed=new URL(req.url,origin);if(parsed.origin!==origin)throw Error('Bad request');
@@ -33,4 +36,4 @@ const server=createServer(async(req,res)=>{
 });
 let cleaning=false;const timer=setInterval(async()=>{if(cleaning)return;cleaning=true;try{await intent.cleanup();await service.cleanupExpired();}catch{/* no sensitive logging */}finally{cleaning=false;}},1000);timer.unref();
 server.listen(Number(process.env.PORT||3000),'0.0.0.0');
-process.on('SIGTERM',()=>{clearInterval(timer);server.close(async()=>{entry.close();await service.close();authority.close();identity.close();process.exit(0);});});
+process.on('SIGTERM',()=>{clearInterval(timer);server.close(async()=>{entry.close();deviceAccess.close();await service.close();authority.close();identity.close();process.exit(0);});});

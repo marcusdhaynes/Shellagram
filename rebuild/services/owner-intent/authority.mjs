@@ -12,7 +12,7 @@ const deny=()=>{throw Error('Owner intent unavailable');};
 const isExact=(v,keys)=>!!v&&!Array.isArray(v)&&typeof v==='object'&&Object.keys(v).sort().join(',')===keys.slice().sort().join(',');
 const exact=v=>{const u=new URL(v);if(u.protocol!=='https:'||u.href!==v||u.username||u.password||u.search||u.hash)deny();return u;};
 const same=(a,b)=>opaque(a)&&opaque(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export function openOwnerIntentAuthority({filename,publicJwk,issuer,clients,privateContext,checkExisting,activateStaged,revokeStaged,now=Date.now,ttlMs=180000}){
+export function openOwnerIntentAuthority({filename,publicJwk,issuer,clients,privateContext,checkExisting,activateStaged,revokeStaged,activateBrowser=null,now=Date.now,ttlMs=180000}){
  if(!filename||!publicJwk||publicJwk.kty!=='EC'||publicJwk.crv!=='P-256'||publicJwk.d!==undefined||exact(issuer+'/').origin!==issuer||privateContext==null||![checkExisting,activateStaged,revokeStaged].every(f=>typeof f==='function')||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>300000)deny();
  const registry=new Map(Object.entries(clients));for(const [id,c]of registry){if(!/^[a-z][a-z0-9-]{0,63}$/.test(id)||exact(c.callback).origin!==c.origin)deny();}
  if(filename!==':memory:'){mkdirSync(dirname(filename),{recursive:true,mode:0o700});try{if(lstatSync(filename).isSymbolicLink())deny();}catch(e){if(e.code!=='ENOENT')throw e;}}
@@ -41,21 +41,23 @@ export function openOwnerIntentAuthority({filename,publicJwk,issuer,clients,priv
  async function receive(input){
   if(!isExact(input,['assertion']))deny();const a=verify(input.assertion);
   if(a.op==='begin'){
-   if(await checkExisting({uid:a.uid,telegramId:a.telegramId,binding:a.sessionBinding,ownerOnly:true})===true)return {kind:'already-connected'};
+   const exists=await checkExisting({uid:a.uid,telegramId:a.telegramId,binding:a.sessionBinding,ownerOnly:true});if(exists===true&&!activateBrowser)return {kind:'already-connected'};
    if(q('SELECT count(*) n FROM intents').get().n>=1000)deny();
    const launch=rand();q('INSERT INTO intents VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,?)').run(hash(launch),a.appId,a.callback,a.state,a.uid,a.telegramId,a.sessionBinding,a.proofBinding,'launch',now()+ttlMs);
    return {kind:'approval-required',launch};
   }
-  const r=live(lookup(a.code),['staged','cancelled','not-connected']);
+  const r=live(lookup(a.code),['staged','existing','cancelled','not-connected']);
   // A second assertion with the exact initial app access token is not fresh
   // proof. The originating app must refresh its own provider session on return.
   if(!matches(r,a)||same(r.proof,a.proofBinding))deny();
+  if(r.phase==='existing'){if(!activateBrowser||await checkExisting(owner(r))!==true||await activateBrowser({owner:owner(r),flow:r.flow})!==true)deny();if(q("DELETE FROM intents WHERE key=? AND phase='existing'").run(r.key).changes!==1)deny();return {kind:'connected'};}
   if(r.phase!=='staged'){
    if(q('DELETE FROM intents WHERE key=? AND phase=?').run(r.key,r.phase).changes!==1)deny();return {kind:r.phase};
   }
   if(q("UPDATE intents SET phase='finalizing' WHERE key=? AND phase='staged' AND expires>?").run(r.key,now()).changes!==1)deny();
   try{
    if(await activateStaged({owner:owner(r),flow:r.flow})!==true)deny();
+   if(activateBrowser&&await activateBrowser({owner:owner(r),flow:r.flow})!==true)deny();
    q('DELETE FROM intents WHERE key=? AND phase=\'finalizing\'').run(r.key);
    return {kind:'connected'};
   }catch{
@@ -76,9 +78,9 @@ export function openOwnerIntentAuthority({filename,publicJwk,issuer,clients,priv
   return r&&r.expires>now()&&r.phase==='official'?{...owner(r),authorizationFlow:r.flow}:null;
  }
  async function officialComplete({context,flow,browserBinding,kind,serviceContext}){
-  if(serviceContext!==privateContext||![context,flow,browserBinding].every(opaque)||!['staged','cancelled','not-connected'].includes(kind))deny();
+  if(serviceContext!==privateContext||![context,flow,browserBinding].every(opaque)||!['staged','existing','cancelled','not-connected'].includes(kind))deny();
   const r=live(lookup(context),['official']);if(r.flow!==flow||!same(r.browser,hash(browserBinding)))deny();
-  if(kind!=='staged')await revokeStaged({owner:owner(r),flow:r.flow});
+  if(kind==='existing'){if(!activateBrowser||await checkExisting(owner(r))!==true)deny();}else if(kind!=='staged')await revokeStaged({owner:owner(r),flow:r.flow});
   const code=rand();if(q("UPDATE intents SET key=?,phase=?,browser=NULL WHERE key=? AND phase='official' AND expires>?").run(hash(code),kind,r.key,now()).changes!==1)deny();
   return {returnURL:resultURL(r,code)};
  }

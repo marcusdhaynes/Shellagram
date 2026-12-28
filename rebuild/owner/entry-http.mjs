@@ -26,7 +26,7 @@ const html=(res,{connected,csrf})=>{
  res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
  res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shellagram · Owner entry</title><style>body{font:16px system-ui;background:#111a2d;color:#e6edf7;max-width:50rem;margin:5rem auto;padding:1rem}button{padding:1rem;margin:0.5rem 0}</style><h1>Shellagram Account</h1><p role="status">'+message+'</p>'+ (connected?form('/api/account/telegram/revoke','revoke','Disconnect this Telegram account'):'')+form('/api/logout','logout','Sign out of Shellagram')+'</html>');
 };
-export function openOwnerEntry({origin,filename,key,identity,ownerService,privateServiceContext,fetcher=fetch,now=Date.now,viewer=null,sessionTtlMs=300000}){
+export function openOwnerEntry({origin,filename,key,identity,ownerService,privateServiceContext,fetcher=fetch,now=Date.now,viewer=null,deviceAccess=null,sessionTtlMs=300000}){
  const u=new URL(origin);if(!Number.isSafeInteger(sessionTtlMs)||sessionTtlMs<1000||sessionTtlMs>43200000||u.protocol!=='https:'||u.origin!==origin||!filename||!Buffer.isBuffer(key)||key.length!==32||
   !identity||!['registerOwnSession','verifyIdentity','forget'].every(k=>typeof identity[k]==='function')||!ownerService||!['ownerStatus','ownerRevoke'].every(k=>typeof ownerService[k]==='function')||privateServiceContext==null)deny();
  if(filename!==':memory:'){mkdirSync(dirname(filename),{recursive:true,mode:0o700});try{if(lstatSync(filename).isSymbolicLink())deny();}catch(e){if(e.code!=='ENOENT')throw e;}}
@@ -59,15 +59,31 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
  const limits=new Map();
  function rate(req){const ip=req.socket.remoteAddress||'unknown',t=now();for(const [k,v] of limits)if(v.until<t)limits.delete(k);if(limits.size>2048)deny();let v=limits.get(ip);if(!v){v={n:0,until:t+60000};limits.set(ip,v);}if(++v.n>120)deny();}
  function get(req){const sid=cookieValue(req);if(!sid)return null;const id=hash(sid),r=sql('SELECT * FROM owner_browser WHERE id=?').get(id);if(!r)return null;const session=open(id,r.payload);if(r.expires<=now()){sql('DELETE FROM owner_browser WHERE id=?').run(id);identity.forget(session.context);return null;}return {...session,id};}
- function clear(session){if(session){sql('DELETE FROM owner_browser WHERE id=?').run(session.id);identity.forget(session.context);}}
+ function clear(session){if(session){if(session.kind){deviceAccess?.forget(session.context);}else{sql('DELETE FROM owner_browser WHERE id=?').run(session.id);identity.forget(session.context);}}}
  function issue(req,res,bound){if(!bound||!uuid(bound.uid)||!opaque(bound.context)||Object.keys(bound).sort().join(',')!=='context,uid')deny();
   sql('DELETE FROM owner_browser WHERE expires<=?').run(now());if(sql('SELECT count(*) n FROM owner_browser').get().n>=500)deny();clear(get(req));const sid=random(),id=hash(sid);sql('INSERT INTO owner_browser VALUES(?,?,?)').run(id,seal(id,{uid:bound.uid,context:bound.context,csrf:random()}),now()+sessionTtlMs);cookie(res,sid,Math.floor(sessionTtlMs/1000));
  }
- async function authenticated(req,res){const s=get(req);if(!s)return null;try{const live=await identity.verifyIdentity(s.context);if(live?.sub!==s.uid||!opaque(live.sessionBinding))deny();return s;}catch{clear(s);cookie(res,'',0);return null;}}
+ async function authenticated(req,res){const deviceToken=deviceAccess?.cookie(req);if(deviceToken){const device=await deviceAccess.verify(deviceToken);if(device)return device;}const s=get(req);if(!s)return null;try{const live=await identity.verifyIdentity(s.context);if(live?.sub!==s.uid||!opaque(live.sessionBinding))deny();return s;}catch{clear(s);cookie(res,'',0);return null;}}
  async function connected(s){try{const v=await ownerService.ownerStatus({context:s.context,serviceContext:privateServiceContext});return v?.connected===true&&Object.keys(v).length===1;}catch{return false;}}
+ const formName='__Host-shellagram-tablet-csrf',attempts=new Map();
+ function tabletForm(res,message='',status=200){
+  const csrf=random(),prev=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[...(Array.isArray(prev)?prev:prev?[prev]:[]),formName+'='+csrf+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600']);
+  res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
+  return res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shellagram · Private tablet access</title><style>body{font:16px system-ui;background:#111a2d;color:#e6edf7;max-width:28rem;margin:12vh auto;padding:1.5rem}input,button{box-sizing:border-box;width:100%;padding:.85rem;margin:.55rem 0;font:inherit;border-radius:8px}button{background:#6dd2bd;color:#10231e;border:0}a{color:#8ad2ff}</style><h1>Shellagram</h1><p>Enter the passphrase from the Account area on your authorized laptop.</p><form method="post" action="/tablet/unlock"><input type="hidden" name="csrf" value="'+csrf+'"><label for="passphrase">Private passphrase</label><input id="passphrase" name="passphrase" type="password" minlength="16" maxlength="16" autocomplete="current-password" required autofocus><button>Enter Shellagram</button></form><p role="alert">'+message+'</p><p><a href="/auth/login">Use Somniel Login instead</a></p></html>');
+ }
+ async function unlockTablet(req,res){
+  const ip=req.socket.remoteAddress||'unknown',at=now();for(const [k,v]of attempts)if(v.until<=at)attempts.delete(k);let a=attempts.get(ip);if(!a){if(attempts.size>=2048)deny();attempts.set(ip,a={count:0,until:at+60000});}if(++a.count>12)return tabletForm(res,'Too many attempts. Try again shortly.',429);
+  try{if(req.headers.origin!==origin||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')deny();
+   const values=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(formName+'='));if(values.length!==1)deny();let n=0,parts=[];for await(const chunk of req){n+=chunk.length;if(n>512)deny();parts.push(chunk);}const data=new URLSearchParams(Buffer.concat(parts).toString());if([...data.keys()].sort().join(',')!=='csrf,passphrase'||!equal(data.get('csrf'),values[0].slice(formName.length+1)))deny();
+   const token=await deviceAccess.unlock(data.get('passphrase'));deviceAccess.forget(deviceAccess.cookie(req));deviceAccess.setCookie(res,token);return redirect(res,'/');
+  }catch{return tabletForm(res,'Passphrase not accepted. Check the code on your authorized laptop.',403);}
+ }
  async function handler(req,res){
   try{
    const url=new URL(req.url,origin),path=url.pathname;rate(req);if(url.origin!==origin||req.headers.host!==u.host||url.username||url.password||url.hash)deny();
+   if(deviceAccess&&!url.search&&path==='/tablet/unlock'&&req.method==='POST')return await unlockTablet(req,res);
+   if(deviceAccess&&!url.search&&path==='/tablet'&&req.method==='GET'){if(await authenticated(req,res))return redirect(res,'/');return tabletForm(res);}
+   if(deviceAccess&&!url.search&&path==='/api/device/passphrase'&&req.method==='GET'){const s=await authenticated(req,res);if(s?.kind!=='laptop')return json(res,403,{error:'Laptop owner access required'});return json(res,200,{passphrase:await deviceAccess.passphrase(s.context)});}
    if(path==='/auth/login'||path==='/api/login'){
     if(req.method!=='GET')deny();if(await authenticated(req,res))return redirect(res,'/');
     return authHandler({request:req,response:res,url,issueOwnerBrowserSession:v=>issue(req,res,v)});
@@ -82,17 +98,18 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
    if(viewServer&&(dataRoute(path)||viewAssets.has(path)||path==='/api/me'||path==='/api/telegram/disconnect'||path==='/api/logout'||path==='/api/telegram/connect'||/^\/api\/telegram\/connect\/[\w-]{43}(?:\/password)?$/.test(path))){
     if(viewAssets.has(path)&&path!=='/'){if(req.method!=='GET'||url.search)deny();return serveAsset(res,path);}
     const s=await authenticated(req,res);
-    if(!s){if(path==='/'&&req.method==='GET')return redirect(res,'/auth/login');if(path==='/api/me'&&req.method==='GET')return json(res,200,{user:null,telegram:{connected:false},ownerOnly:true,configured:false});return json(res,401,{error:'Sign in with Somniel'});}
+    if(!s){if(path==='/'&&req.method==='GET')return deviceAccess?tabletForm(res):redirect(res,'/auth/login');if(path==='/api/me'&&req.method==='GET')return json(res,200,{user:null,telegram:{connected:false},ownerOnly:true,configured:false});return json(res,401,{error:'Sign in with Somniel'});}
     if(path==='/'&&req.method==='GET'&&!url.search)return serveAsset(res,path);
-    if(path==='/api/me'&&req.method==='GET'&&!url.search)return json(res,200,{user:{id:s.uid,name:'Somniel account'},csrf:s.csrf,telegram:{connected:await connected(s)},ownerOnly:true,configured:viewer.allowDirectOwnerStart===true,tabletAccess:false});
+    if(path==='/api/me'&&req.method==='GET'&&!url.search)return json(res,200,{user:{id:s.uid,name:'Somniel account'},csrf:s.csrf,telegram:{connected:await connected(s)},ownerOnly:true,configured:viewer.allowDirectOwnerStart===true&&!s.kind,tabletAccess:s.kind==='tablet',devicePassphrase:s.kind==='laptop'});
     if((path==='/api/logout'||path==='/api/telegram/disconnect')&&req.method==='POST'&&!url.search&&req.headers.origin===origin){
      await ownerJson(req,s);
-     if(path==='/api/logout'){clear(s);cookie(res,'',0);return json(res,200,{ok:true});}
+     if(path==='/api/logout'){clear(s);clear(get(req));cookie(res,'',0);deviceAccess?.setCookie(res,'',0);return json(res,200,{ok:true});}
+     if(s.kind==='tablet')deny();
      const result=await ownerService.ownerRevoke({context:s.context,serviceContext:privateServiceContext,consent:true});
      if(!result||typeof result.revoked!=='boolean'||Object.keys(result).length!==1)deny();
      return json(res,200,{ok:true});
     }
-    if(viewer.allowDirectOwnerStart===true&&!url.search){
+    if(viewer.allowDirectOwnerStart===true&&!s.kind&&!url.search){
      const opts={context:s.context,serviceContext:privateServiceContext};
      if(path==='/api/telegram/connect'&&req.method==='POST'&&req.headers.origin===origin){
       const v=await ownerJson(req,s,['consent','phoneDerivedConsent']);
