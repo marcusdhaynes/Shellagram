@@ -5,14 +5,18 @@ import {createServer,request} from 'node:http';
 import {createOwnerIntentHttp} from '../services/owner-intent/http.mjs';
 import {openOwnerIntentAuthority} from '../services/owner-intent/authority.mjs';
 import {openOwnerOnlyTelegram} from '../owner/owner-only-telegram.mjs';
+import {openDeviceAccess} from '../owner/device-access.mjs';
+import {openOwnerEntry} from '../owner/entry-http.mjs';
+import {fileURLToPath} from 'node:url';
 import {buildOwnerIntentEdge} from './fixtures/owner-intent-edge.mjs';
 const uid='94b09f74-0e3c-4a20-876a-633165fed987',other='ae22c399-ec4d-45cd-8ad8-99497507d6c1',sid='5345e340-5fc2-425b-b724-3abf3f038988',sid2='5345e340-5fc2-425b-b724-3abf3f038989';
 const project='https://auth.example.invalid',ownerURL='https://owner.example.invalid/internal/owner-intent/edge';
 const clients={one:{origin:'https://one.example.invalid',callback:'https://one.example.invalid/account/'},two:{origin:'https://two.example.invalid',callback:'https://two.example.invalid/auth/return/'}};
 const rand=()=>randomBytes(32).toString('base64url'),key=()=>randomBytes(32),sleep=()=>new Promise(r=>setTimeout(r,5));
-async function fixture(){
+async function fixture(deviceEnabled=false){
  let clock=Date.now(),authority,service,seen=[],issued=new Map(),accepted=new Map(),finishQR,logoutCount=0,approved=0;
  const kp=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);const privateJwk=await crypto.subtle.exportKey('jwk',kp.privateKey),publicJwk=await crypto.subtle.exportKey('jwk',kp.publicKey);const privateContext=Symbol('private'),directViewer=rand(),wrongViewer=rand();
+ const deviceAccess=deviceEnabled?openDeviceAccess({filename:':memory:',key:randomBytes(32),grantTag:owner=>service.privateGrantTag({owner,serviceContext:privateContext}),now:()=>clock}):null;
  const viewer={uid,telegramId:'111',binding:rand(),ownerOnly:true},wrong={uid:other,telegramId:'222',binding:rand(),ownerOnly:true};
  const now=()=>clock;
  function mint(account=uid,session=sid,explicitId=account===uid?'111':'222',fresh=0,extraIdentityData={},extraIdentity={}){
@@ -23,8 +27,8 @@ async function fixture(){
  const fakeTelegram={configured:true,authorize:async({onQR})=>{approved++;await onQR('data:image/png;base64,AA==',clock+60000,'fixture-pending');return new Promise(r=>finishQR=r);},
  withClient:async(s,f)=>{const a=accepted.get(s);if(!a?.live)throw Object.assign(Error('expired'),{expired:true});return f(a);},verifiedSelf:async c=>({id:c.id}),
  disconnect:async s=>{const a=accepted.get(s);if(!a||!a.live)throw Object.assign(Error('expired'),{expired:true});a.live=false;logoutCount++;},cleanupPending:async s=>{const a=accepted.get(s);if(a?.live){a.live=false;logoutCount++;}}};
- service=openOwnerOnlyTelegram({filename:':memory:',key:key(),telegram:fakeTelegram,verifyPrivateService:x=>x===privateContext,verifyOwner:x=>x===directViewer?viewer:x===wrongViewer?wrong:authority.verifyPendingOwner(x),stageOnly:true,now});
- authority=openOwnerIntentAuthority({filename:':memory:',publicJwk,issuer:project,clients,privateContext,now,checkExisting:o=>service.checkExistingForIntent({owner:o,serviceContext:privateContext}),activateStaged:v=>service.finalizeStaged({...v,serviceContext:privateContext}),revokeStaged:v=>service.revokeStaged({...v,serviceContext:privateContext})});
+ service=openOwnerOnlyTelegram({filename:':memory:',key:key(),telegram:fakeTelegram,verifyPrivateService:x=>x===privateContext,verifyOwner:async x=>x===directViewer?viewer:x===wrongViewer?wrong:authority.verifyPendingOwner(x)||await deviceAccess?.verifyOwner(x),stageOnly:true,now});
+ authority=openOwnerIntentAuthority({filename:':memory:',publicJwk,issuer:project,clients,privateContext,now,checkExisting:o=>service.checkExistingForIntent({owner:o,serviceContext:privateContext}),activateStaged:v=>service.finalizeStaged({...v,serviceContext:privateContext}),...(deviceEnabled?{activateBrowser:v=>deviceAccess.activate(v.owner,v.flow)}:{}),revokeStaged:v=>service.revokeStaged({...v,serviceContext:privateContext})});
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
  const edge=await buildOwnerIntentEdge({project:project+'/',publishableKey:'fixture-public-key',clients,ownerURL,privateJwk,now,fetcher:async(url,options)=>{
   if(url===project+'/auth/v1/user'){const row=issued.get(options.headers.Authorization.slice(7));return row?response(row):response({},401);}
@@ -32,13 +36,14 @@ async function fixture(){
   throw Error('Unexpected endpoint');
  }});
  async function call(token,body,origin=clients[body.appId]?.origin||clients.one.origin){const r=await edge(new Request(project+'/functions/v1/somniel-shellagram-owner-intent',{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}));return {status:r.status,value:await r.json()};}
- const http=createOwnerIntentHttp({origin:'https://owner.example.invalid',authority,ownerService:service,privateContext,now});
- const server=createServer(http.handle);await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const http=createOwnerIntentHttp({origin:'https://owner.example.invalid',authority,ownerService:service,privateContext,now,deviceAccess});
+ const entry=deviceEnabled?openOwnerEntry({origin:'https://owner.example.invalid',filename:':memory:',key:randomBytes(32),identity:{registerOwnSession:async()=>null,verifyIdentity:async()=>null,forget:()=>{}},ownerService:service,privateServiceContext:privateContext,deviceAccess,now,viewer:{publicDir:fileURLToPath(new URL('../public/',import.meta.url)),telegram:fakeTelegram}}):null;
+ const server=createServer((req,res)=>entry&&!http.matches(new URL(req.url,'https://owner.example.invalid').pathname)?entry.handler(req,res):http.handle(req,res));await new Promise(r=>server.listen(0,'127.0.0.1',r));
  function httpCall(path,{method='GET',origin,headers={},body=''}={}){return new Promise((resolve,reject)=>{const req=request({host:'127.0.0.1',port:server.address().port,path,method,headers:{Host:'owner.example.invalid',...(origin?{Origin:origin}:{}),...headers,...(body?{'Content-Length':Buffer.byteLength(body)}:{})}},res=>{let buf='';res.setEncoding('utf8');res.on('data',x=>buf+=x);res.on('end',()=>resolve({status:res.statusCode,body:buf,headers:res.headers,json:()=>JSON.parse(buf)}));});req.on('error',reject);req.end(body);});}
  const scope={appId:'one',callback:clients.one.callback,state:rand()},browserBinding=rand();
- return {scope,browserBinding,mint,call,httpCall,authority,service,privateContext,directViewer,wrongViewer,seen,get approved(){return approved},get logoutCount(){return logoutCount},advance:ms=>{clock+=ms},
+ return {deviceAccess,scope,browserBinding,mint,call,httpCall,authority,service,privateContext,directViewer,wrongViewer,seen,get approved(){return approved},get logoutCount(){return logoutCount},advance:ms=>{clock+=ms},
  completeQR:async(id='111')=>{for(let i=0;!finishQR&&i<20;i++)await sleep();assert.ok(finishQR);const s='fixture-session-'+rand();accepted.set(s,{id,live:true});const f=finishQR;finishQR=null;f({session:s,account:{id}});},
- close:async()=>{await new Promise(r=>server.close(r));await service.close();authority.close();}};
+ close:async()=>{await new Promise(r=>server.close(r));entry?.close();deviceAccess?.close();await service.close();authority.close();}};
 }
 test('one app login plus explicit official approval, one-time fresh return, same-account tablet, no token forwarded',async t=>{
  const f=await fixture();t.after(()=>f.close());const token=f.mint(),scope=f.scope;
@@ -109,4 +114,34 @@ test('real approval HTTP page visibly displays only an official browser-bound QR
  assert.equal((await f.service.ownerStatus({context:f.directViewer,serviceContext:f.privateContext})).connected,false);
  const finished=await f.call(f.mint(),{op:'finish',...f.scope,code:url.searchParams.get('shellagram_result')});assert.equal(finished.value.kind,'connected');
  assert.equal((await f.service.ownerStatus({context:f.directViewer,serviceContext:f.privateContext})).connected,true);
+});
+
+test('real cross-app approved laptop retrieves private account passphrase; blank tablet enters read-only owner view; revoke invalidates access',async t=>{
+ const f=await fixture(true);t.after(()=>f.close());
+ const token=f.mint(),b=await f.call(token,{op:'begin',...f.scope});
+ const start=await f.httpCall('/sso/owner-from-app/start',{method:'POST',origin:clients.one.origin,headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'launch='+b.value.launch});
+ assert.equal(start.status,200);const cookie=start.headers['set-cookie'][0].split(';')[0],csrf=start.body.match(/name="owner-csrf" content="([A-Za-z0-9_-]{43})"/)[1];
+ const poll={method:'POST',origin:'https://owner.example.invalid',headers:{Cookie:cookie,'Content-Type':'application/json','X-Owner-CSRF':csrf},body:'{}'};
+ await f.completeQR();let done;for(let i=0;i<40;i++){done=await f.httpCall('/sso/owner-from-app/status',poll);if(done.json().returnURL)break;await sleep();}
+ const url=new URL(done.json().returnURL),deviceCookie=done.headers['set-cookie'].find(v=>v.startsWith('__Host-shellagram-device=')).split(';')[0];
+ assert.equal((await f.httpCall('/api/device/passphrase',{headers:{Cookie:deviceCookie}})).status,403);
+ const finished=await f.call(f.mint(),{op:'finish',...f.scope,code:url.searchParams.get('shellagram_result')});assert.equal(finished.value.kind,'connected');
+ const laptop=await f.httpCall('/api/me',{headers:{Cookie:deviceCookie}});assert.equal(laptop.json().devicePassphrase,true);assert.equal(laptop.json().telegram.connected,true);
+ const code=await f.httpCall('/api/device/passphrase',{headers:{Cookie:deviceCookie}});assert.equal(code.status,200);assert.match(code.json().passphrase,/^[A-Za-z0-9_-]{16}$/);
+ const entry=await f.httpCall('/');assert.equal(entry.status,200);assert.match(entry.body,/Private passphrase/);assert.doesNotMatch(entry.body,new RegExp(code.json().passphrase));
+ const formCookie=entry.headers['set-cookie'][0].split(';')[0],formCsrf=entry.body.match(/name="csrf" value="([A-Za-z0-9_-]{43})"/)[1];
+ const unlock={method:'POST',origin:'https://owner.example.invalid',headers:{Cookie:formCookie,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:formCsrf,passphrase:code.json().passphrase}).toString()};
+ assert.equal((await f.httpCall('/tablet/unlock',{...unlock,origin:clients.one.origin})).status,403);
+ const tablet=await f.httpCall('/tablet/unlock',unlock);assert.equal(tablet.status,303);const tabletCookie=tablet.headers['set-cookie'].find(v=>v.startsWith('__Host-shellagram-device=')).split(';')[0];
+ const status=await f.httpCall('/api/me',{headers:{Cookie:tabletCookie}});assert.equal(status.json().telegram.connected,true);assert.equal(status.json().tabletAccess,true);assert.equal(status.json().devicePassphrase,false);
+ assert.equal((await f.httpCall('/api/device/passphrase',{headers:{Cookie:tabletCookie}})).status,403);
+ assert.equal((await f.httpCall('/api/telegram/disconnect',{method:'POST',origin:'https://owner.example.invalid',headers:{Cookie:tabletCookie,'Content-Type':'application/json','X-CSRF-Token':status.json().csrf},body:'{}'})).status,403);
+ const context=tabletCookie.split('=')[1],binding=await f.service.ownerReadBinding({context,serviceContext:f.privateContext});assert.deepEqual(await f.service.withOwnerRead({context,serviceContext:f.privateContext,grantBinding:binding},x=>({fixture:x.id})),{fixture:'111'});
+ const next={appId:'two',callback:clients.two.callback,state:rand()};const begin=await f.call(f.mint(),{op:'begin',...next});assert.equal(begin.value.kind,'approval-required');
+ const newLaptop=await f.httpCall('/sso/owner-from-app/start',{method:'POST',origin:clients.two.origin,headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'launch='+begin.value.launch});assert.equal(newLaptop.status,303);const newCookie=newLaptop.headers['set-cookie'][0].split(';')[0],newResult=new URL(newLaptop.headers.location);
+ assert.equal((await f.call(f.mint(),{op:'finish',...next,code:newResult.searchParams.get('shellagram_result')})).value.kind,'connected');assert.equal(f.approved,1);
+ assert.equal((await f.httpCall('/api/device/passphrase',{headers:{Cookie:newCookie}})).json().passphrase,code.json().passphrase);
+ assert.equal((await f.service.ownerRevoke({context:f.directViewer,serviceContext:f.privateContext,consent:true})).revoked,true);
+ assert.equal((await f.httpCall('/api/me',{headers:{Cookie:tabletCookie}})).json().user,null);
+ await assert.rejects(()=>f.deviceAccess.unlock(code.json().passphrase));
 });
