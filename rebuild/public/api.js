@@ -20,3 +20,6 @@ export function createApi({fetcher=globalThis.fetch,csrf=()=>null,onExpired=()=>
   return await res.json();
  }
 }
+
+export function transcriptStamp(value){if(value==null)return '[Unknown][--/--/--][--:-- --]';const n=typeof value==='number'&&value<1e12?value*1000:value,d=new Date(n);if(Number.isNaN(+d))return '[Unknown][--/--/--][--:-- --]';const pad=x=>String(x).padStart(2,'0'),weekday=d.toLocaleDateString('en-US',{weekday:'long'}),hours=d.getHours();return '['+weekday+']['+pad(d.getMonth()+1)+'/'+pad(d.getDate())+'/'+pad(d.getFullYear()%100)+']['+pad(hours%12||12)+':'+pad(d.getMinutes())+' '+(hours<12?'AM':'PM')+']'}
+export function transcriptSender(message,accountName){const outgoing=message?.outgoing===true,name=String(message?.sender||(outgoing?accountName||'Me':'Other'));return '['+(outgoing?'M':'O')+']['+name+']'}

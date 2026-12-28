@@ -1,9 +1,9 @@
-import {createApi,query,encodePath,safeMediaUrl,safeQr,mediaAllowed,formatSize} from './api.js';
+import {createApi,query,encodePath,safeMediaUrl,safeQr,mediaAllowed,formatSize,transcriptStamp,transcriptSender} from './api.js';
 const $=id=>document.getElementById(id);
 const show=(id,on=true)=>{$(id).hidden=!on};
 const text=(id,value)=>{$(id).textContent=String(value??'')};
 const el=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n};
-let me=null,csrf=null,flow=null,timer=null,polling=false,epoch=0,viewEpoch=0,dialogEpoch=0,dialogs=[],dialogCursor=null,resultCursor=null,activeDialog=null,mode='chats',activeQuery='',dialogBusy=false,resultBusy=false,historyDirection='latest',historyScrollAfter=0,historyRetry=false,historyThreshold=180,calendarDay='',calendarMonth=null,calendarView=false,calendarRange=null,calendarController=null;
+let me=null,csrf=null,flow=null,timer=null,polling=false,epoch=0,viewEpoch=0,dialogEpoch=0,dialogs=[],dialogCursor=null,resultCursor=null,activeDialog=null,mode='chats',activeQuery='',dialogBusy=false,resultBusy=false,historyDirection='latest',historyScrollAfter=0,historyRetry=false,historyThreshold=180,calendarDay='',calendarMonth=null,calendarView=false,calendarRange=null,calendarController=null,transcriptView=false;
 const monthCache=new Map();
 const api=createApi({csrf:()=>csrf,onExpired:()=>resetSession('Session expired. Please sign in again.')});
 const mutation=(path,method,body)=>api(path,{method,body});
@@ -31,9 +31,9 @@ async function loadVisibleImage(){
   if(imageBytes+blob.size>maxCachedImageBytes){v.next=Date.now()+3000;return}
   v.objectUrl=URL.createObjectURL(blob);v.bytes=blob.size;imageBytes+=v.bytes;v.img.src=v.objectUrl;v.label.hidden=true;
  }catch(e){if(e.name!=='AbortError'){if(++v.attempts<=2)v.next=Date.now()+1000*v.attempts;else v.failed=true}}
- finally{if(v.failed&&imageItems.has(v.img)){v.label.hidden=false;v.label.textContent='Preview unavailable. Use Download to open the attachment.'}imageActive=null;scheduleImages(80)}
+ finally{if(v.failed&&imageItems.has(v.img)){v.label.hidden=false;v.label.textContent=v.viewOnly?'Preview unavailable.':'Preview unavailable. Use Download to open the attachment.'}imageActive=null;scheduleImages(80)}
 }
-function inlineImage(section,media,preview){const img=el('img','inline-image');img.alt=media.name||'Photo';img.decoding='async';const label=el('small','preview-label','Loading image when visible…');section.append(img,label);const v={img,label,url:preview,visible:false,attempts:0,next:0,failed:false,objectUrl:null,bytes:0};imageItems.set(img,v);imageObserver.observe(img);img.addEventListener('error',()=>{if(v.objectUrl){releaseImage(v);v.failed=true;label.hidden=false;label.textContent='Image format unavailable. Use Download.'}})}
+function inlineImage(section,media,preview,viewOnly=false){const img=el('img','inline-image');img.alt=media.name||'Photo';img.decoding='async';const label=el('small','preview-label','Loading image when visible…');section.append(img,label);const v={img,label,url:preview,viewOnly,visible:false,attempts:0,next:0,failed:false,objectUrl:null,bytes:0};imageItems.set(img,v);imageObserver.observe(img);img.addEventListener('error',()=>{if(v.objectUrl){releaseImage(v);v.failed=true;label.hidden=false;label.textContent=viewOnly?'Image format unavailable.':'Image format unavailable. Use Download.'}})}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleImages();else imageActive?.controller.abort()});
 async function fetchHistory(path,generation){for(let attempt=0;;attempt++){try{return await api(path)}catch(e){if(generation!==viewEpoch||!isHistory()||e.status!==429||attempt>=3)throw e;await new Promise(r=>setTimeout(r,300*2**attempt));if(generation!==viewEpoch)throw Error('Navigation changed');}}}
 function resetSession(message=''){
@@ -88,7 +88,7 @@ async function loadAccountPassphrase(){const owner=me?.user?.id;if(!owner||!me.p
 $('settings').onclick=()=>{$('account-dialog').showModal();void loadAccountPassphrase()};
 $('disconnect').onclick=async()=>{if(!confirm('Disconnect Telegram from this Somniel account on all devices?'))return;$('disconnect').disabled=true;try{await mutation('/api/telegram/disconnect','POST',{});$('account-dialog').close();resetSession();await status()}catch(e){text('disconnect-error',e.message)}finally{$('disconnect').disabled=false}};
 function isHistory(){return mode==='chats'&&!!activeDialog&&!activeQuery}
-function setHistoryLayout(){const on=isHistory();$('workspace').classList.toggle('history-view',on);show('history-jump',on);show('jump-oldest',on&&!calendarDay&&!calendarView);show('jump-latest',on&&!calendarDay&&!calendarView);show('calendar-toggle',on&&!calendarView);show('calendar-day-bar',on&&!!calendarDay&&!calendarView);show('calendar-panel',on&&calendarView);show('results',!calendarView);show('search-form',!calendarView&&((mode==='chats'&&!!activeDialog)||mode==='search'));show('history-retry',false);$('results').tabIndex=on?0:-1;historyRetry=false;}
+function setHistoryLayout(){const on=isHistory();$('workspace').classList.toggle('history-view',on);show('history-jump',on);show('jump-oldest',on&&!calendarDay&&!calendarView);show('jump-latest',on&&!calendarDay&&!calendarView);show('calendar-toggle',on&&!calendarView);show('calendar-day-bar',on&&!!calendarDay&&!calendarView);show('calendar-panel',on&&calendarView);show('results',!calendarView);$('results').classList.toggle('transcript-view',on&&!calendarView&&!!calendarDay&&transcriptView);text('day-view-toggle',transcriptView?'Chat view':'Transcript');show('search-form',!calendarView&&((mode==='chats'&&!!activeDialog)||mode==='search'));show('history-retry',false);$('results').tabIndex=on?0:-1;historyRetry=false;}
 function setMode(next){clearImagePreviews();resetCalendar();mode=next;viewEpoch++;resultBusy=false;resultCursor=null;activeDialog=null;activeQuery='';historyDirection='latest';setHistoryLayout();$('results').replaceChildren();show('more-results',false);notice('');for(const name of ['chats','files','search'])$(name+'-tab').setAttribute('aria-pressed',String(name===mode));show('sidebar-content',mode==='chats');show('search-form',mode==='search');show('file-form',mode==='files');
  $('workspace').classList.toggle('detail',mode!=='chats');if(mode==='chats'){text('content-title','Your conversations');text('content-subtitle','Select a conversation to open its cloud history.');drawDialogs();}
  if(mode==='files'){text('content-title','Cloud files');text('content-subtitle','Browse accessible attachments.');void loadResults(true)}
@@ -106,7 +106,7 @@ function dayKey(d){return String(d.getFullYear()).padStart(4,'0')+'-'+String(d.g
 function localDay(key){if(!/^\d{4}-\d{2}-\d{2}$/.test(key))return null;const [y,m,d]=key.split('-').map(Number),value=new Date(y,m-1,d,0,0,0,0);return dayKey(value)===key?value:null}
 function dayBounds(key){const d=localDay(key);if(!d)throw Error('Invalid date');const next=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1,0,0,0,0);return {dayStart:Math.floor(+d/1000),dayEnd:Math.floor(+next/1000)}}
 function stopCalendarRequest(){calendarController?.abort();calendarController=null}
-function resetCalendar(){stopCalendarRequest();calendarView=false;calendarDay='';calendarMonth=null;calendarRange=null;monthCache.clear()}
+function resetCalendar(){stopCalendarRequest();calendarView=false;transcriptView=false;calendarDay='';calendarMonth=null;calendarRange=null;monthCache.clear()}
 function formatCalendarDate(key){const d=localDay(key);return d?d.toLocaleDateString(undefined,{weekday:'short',year:'numeric',month:'long',day:'numeric'}):''}
 function monthKey(month){return dayKey(new Date(month.getFullYear(),month.getMonth(),1)).slice(0,7)}
 function validCalendarDay(key){return !!calendarRange?.first&&!!localDay(key)&&key>=calendarRange.first&&key<=calendarRange.last}
@@ -116,7 +116,7 @@ function paintCalendar(){
  text('calendar-month',first.toLocaleDateString(undefined,{year:'numeric',month:'long'}));
  for(const name of ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']){const h=el('span','calendar-weekday',name);h.setAttribute('aria-hidden','true');grid.append(h)}
  for(let n=0;n<first.getDay();n++)grid.append(el('span','calendar-empty'));
- for(let day=1;day<=last.getDate();day++){const key=dayKey(new Date(first.getFullYear(),first.getMonth(),day)),btn=el('button','quiet calendar-cell',day);btn.type='button';btn.setAttribute('aria-label',formatCalendarDate(key)+(active.has(day)?', messages available':''));btn.dataset.day=key;btn.disabled=!validCalendarDay(key);btn.classList.toggle('has-messages',active.has(day)&&!btn.disabled);btn.setAttribute('aria-pressed',String(key===calendarDay));if(key===dayKey(new Date()))btn.setAttribute('aria-current','date');btn.onclick=()=>chooseDay(key);grid.append(btn)}
+ for(let day=1;day<=last.getDate();day++){const key=dayKey(new Date(first.getFullYear(),first.getMonth(),day)),btn=el('button','quiet calendar-cell',day);btn.type='button';btn.setAttribute('aria-label',formatCalendarDate(key)+(active.has(day)?', messages available':''));btn.dataset.day=key;btn.disabled=!validCalendarDay(key);btn.classList.toggle('has-messages',active.has(day)&&!btn.disabled);btn.setAttribute('aria-pressed',String(key===calendarDay));if(key===dayKey(new Date()))btn.setAttribute('aria-current','date');btn.onclick=()=>chooseDay(key);const tile=el('div','calendar-day-tile');tile.append(btn);if(active.has(day)&&!btn.disabled){const view=el('button','quiet calendar-file-view','▤');view.type='button';view.setAttribute('aria-label','View transcript for '+formatCalendarDate(key));view.title='View transcript';view.onclick=()=>chooseDay(key,true);tile.append(view)}grid.append(tile)}
  $('calendar-prev-month').disabled=monthKey(first)<=calendarRange.first.slice(0,7);
  $('calendar-next-month').disabled=monthKey(first)>=calendarRange.last.slice(0,7);
  $('calendar-date-input').max=calendarRange.last;$('calendar-date-input').min=calendarRange.first;$('calendar-date-input').disabled=false;$('calendar-date-go').disabled=false;
@@ -141,13 +141,13 @@ async function openCalendar(){
  }catch(e){if(!signal.aborted){text('calendar-status','Could not check conversation dates. Return to full chat and retry.');paintCalendar()}}
 }
 function moveCalendarMonth(step){if(!calendarMonth||!calendarRange?.first)return;const m=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+step,1),key=monthKey(m);if(key<calendarRange.first.slice(0,7)||key>calendarRange.last.slice(0,7))return;calendarMonth=m;paintCalendar();void loadCalendarMonth()}
-function chooseDay(key){if(!isHistory()||!validCalendarDay(key))return;stopCalendarRequest();calendarView=false;calendarDay=key;historyDirection='latest';viewEpoch++;resultBusy=false;activeQuery='';$('query').value='';setHistoryLayout();text('calendar-selected-day',formatCalendarDate(key));$('calendar-next-day').disabled=key>=calendarRange.last;$('calendar-prev-day').disabled=key<=calendarRange.first;void loadResults(true)}
-function stepDay(step){const d=localDay(calendarDay);if(d)chooseDay(dayKey(new Date(d.getFullYear(),d.getMonth(),d.getDate()+step)))}
-function returnFullChat(){if(!isHistory())return;stopCalendarRequest();calendarView=false;calendarDay='';historyDirection='latest';viewEpoch++;resultBusy=false;setHistoryLayout();void loadResults(true)}
+function chooseDay(key,asTranscript=false){if(!isHistory()||!validCalendarDay(key))return;stopCalendarRequest();calendarView=false;transcriptView=asTranscript;calendarDay=key;historyDirection='latest';viewEpoch++;resultBusy=false;activeQuery='';$('query').value='';setHistoryLayout();text('calendar-selected-day',formatCalendarDate(key)+(transcriptView?' · Transcript':''));$('calendar-next-day').disabled=key>=calendarRange.last;$('calendar-prev-day').disabled=key<=calendarRange.first;void loadResults(true)}
+function stepDay(step){const d=localDay(calendarDay);if(d)chooseDay(dayKey(new Date(d.getFullYear(),d.getMonth(),d.getDate()+step)),transcriptView)}
+function returnFullChat(){if(!isHistory())return;stopCalendarRequest();calendarView=false;transcriptView=false;calendarDay='';historyDirection='latest';viewEpoch++;resultBusy=false;setHistoryLayout();void loadResults(true)}
 $('calendar-toggle').onclick=openCalendar;$('calendar-prev-month').onclick=()=>moveCalendarMonth(-1);$('calendar-next-month').onclick=()=>moveCalendarMonth(1);
 $('calendar-date-form').onsubmit=e=>{e.preventDefault();chooseDay($('calendar-date-input').value)};
 $('calendar-prev-day').onclick=()=>stepDay(-1);$('calendar-next-day').onclick=()=>stepDay(1);
-$('calendar-full-chat').onclick=returnFullChat;$('calendar-exit').onclick=returnFullChat;
+$('calendar-full-chat').onclick=returnFullChat;$('calendar-exit').onclick=returnFullChat;$('day-view-toggle').onclick=()=>{if(calendarDay&&!calendarView)chooseDay(calendarDay,!transcriptView)};
 function resultPath(){const params={cursor:resultCursor,limit:40};if(mode==='files')return '/api/files?'+query({...params,kind:$('file-kind').value});if(mode==='search')return '/api/search?'+query({...params,q:activeQuery});if(activeDialog)return '/api/dialogs/'+encodePath(activeDialog.id)+'/messages?'+query({...params,q:activeQuery,direction:isHistory()&&historyDirection==='oldest'?'oldest':undefined,...(isHistory()&&calendarDay?dayBounds(calendarDay):{})});return null}
 function jumpHistory(direction){if(!isHistory()||calendarDay)return;viewEpoch++;resultBusy=false;historyDirection=direction;historyRetry=false;void loadResults(true)}
 $('jump-oldest').onclick=()=>jumpHistory('oldest');$('jump-latest').onclick=()=>jumpHistory('latest');
@@ -180,13 +180,25 @@ async function loadResults(reset=false){
  }catch(e){if(generation===viewEpoch){notice(e.message,true);if(history){historyRetry=true;show('history-retry');show('more-results',false)}}}
  finally{if(generation===viewEpoch){resultBusy=false;$('more-results').disabled=false;$('jump-oldest').disabled=false;$('jump-latest').disabled=false;scheduleImages()}}
 }
-function drawMessage(msg){const node=el('article','message'+(msg.outgoing?' outgoing':''));node.setAttribute('role','listitem');const meta=el('div','message-meta');meta.append(el('span','',msg.dialogTitle||msg.sender|| (msg.outgoing?'You':'')),el('time','',dateLabel(msg.date)));node.append(meta);if(msg.text)node.append(el('p','message-text',msg.text));const media=msg.media;if(media){const section=el('div','attachment');section.append(el('strong','',media.name||media.kind||'Attachment'));if(!mediaAllowed(media)){section.append(el('small','','This attachment is protected or temporary and cannot be retrieved.'));node.append(section);return node;}
- const size=formatSize(media.size);if(size)section.append(el('small','',size));const preview=safeMediaUrl(media.previewUrl),download=safeMediaUrl(media.downloadUrl);
- // Previews use only an authenticated, same-origin API path. Never embed arbitrary documents or HTML.
- if(preview&&media.kind==='photo'&&/^image\/(jpeg|png|webp|gif)$/i.test(media.mime||'')){inlineImage(section,media,preview)}
- if(preview&&['video','audio','voice'].includes(media.kind)){const player=el(media.kind==='video'?'video':'audio');player.controls=true;player.preload='none';player.src=preview;section.append(player)}
- if(download){const link=el('a','','Download');link.href=download;link.download='';link.rel='noopener noreferrer';section.append(link)}
- node.append(section);
- }return node}
+function drawMessage(msg){
+ const transcript=transcriptView&&!!calendarDay&&!calendarView;
+ const node=el('article','message'+(msg.outgoing?' outgoing':'')+(transcript?' transcript-record':''));
+ node.setAttribute('role','listitem');
+ if(transcript){node.append(el('div','transcript-sender',transcriptSender(msg,me?.telegram?.account?.name)));}else{const meta=el('div','message-meta');meta.append(el('span','',msg.dialogTitle||msg.sender||(msg.outgoing?'You':'')),el('time','',dateLabel(msg.date)));node.append(meta)}
+ if(msg.text)node.append(el('p','message-text',msg.text));
+ const media=msg.media;
+ if(media){const section=el('div','attachment');section.append(el('strong','',media.name||media.kind||'Attachment'));
+  if(!mediaAllowed(media)){section.append(el('small','','This attachment is protected or temporary and cannot be retrieved.'))}
+  else{
+   const size=formatSize(media.size);if(size)section.append(el('small','',size));const preview=safeMediaUrl(media.previewUrl),download=safeMediaUrl(media.downloadUrl);
+   if(preview&&media.kind==='photo'&&/^image\/(jpeg|png|webp|gif)$/i.test(media.mime||'')){inlineImage(section,media,preview,transcript)}
+   if(preview&&['video','audio','voice'].includes(media.kind)){const player=el(media.kind==='video'?'video':'audio');player.controls=true;player.preload='none';player.src=preview;section.append(player)}
+   if(download&&!transcript){const link=el('a','','Download');link.href=download;link.download='';link.rel='noopener noreferrer';section.append(link)}
+   if(transcript&&!preview)section.append(el('small','','Attachment reference (not an inline preview).'));
+  }node.append(section);
+ }
+ if(transcript)node.append(el('time','transcript-time',transcriptStamp(msg.date)));
+ return node
+}
 addEventListener('pagehide',()=>{stopCalendarRequest();clearImagePreviews();text('account-phone','');text('account-passphrase','');$('master-key').value='';clearTimeout(timer);$('tablet-code').value='';text('tablet-generated','');text('vault-invitation','');$('vault-invite-code').value='';$('password').value='';eraseQr()});
 void status();
