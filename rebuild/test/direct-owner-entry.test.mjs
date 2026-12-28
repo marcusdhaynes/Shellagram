@@ -28,7 +28,7 @@ async function fixture({viewer=false,direct=false,twoStep=false}={}){
   if(path==='/auth/v1/.well-known/jwks.json')return response({keys:[jwk]});
   if(path==='/auth/v1/user'){
    const a=access.get((options.headers?.Authorization||'').slice(7));if(!a)return response({},401);
-   return response({id:a.uid,role:'authenticated',is_anonymous:false,identities:[{provider,provider_id:'fixture-oidc-sub',identity_data:{sub:'fixture-oidc-sub',...(a.telegramId==null?{}:{id:a.telegramId})}}]});
+   return response({id:a.uid,role:'authenticated',is_anonymous:false,identities:[{provider,provider_id:'fixture-oidc-sub',identity_data:{sub:'fixture-oidc-sub',iss:'https://oauth.telegram.org',...(a.telegramId==null?{}:{custom_claims:{id:a.telegramId}})}}]});
   }
   if(path==='/auth/v1/token'&&u.searchParams.get('grant_type')==='pkce'){
    const body=JSON.parse(options.body);
