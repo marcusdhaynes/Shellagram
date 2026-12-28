@@ -1,9 +1,11 @@
 name: Owner-only SSO consent draft qualification
 on:
   push:
-    branches: [draft/owner-only-sso-consent]
+    branches: [draft/owner-only-sso-consent, draft/owner-only-direct-entry]
     paths:
       - 'rebuild/drafts/**'
+      - 'rebuild/test/direct-owner-entry.test.mjs'
+      - 'rebuild/somniel-auth.mjs'
       - 'rebuild/test/owner-only-telegram.test.mjs'
       - 'rebuild/test/owner-app-browser-fixture.mjs'
       - 'rebuild/public/app.js'
@@ -12,7 +14,7 @@ permissions:
   contents: read
 jobs:
   local-synthetic:
-    if: github.ref == 'refs/heads/draft/owner-only-sso-consent'
+    if: github.ref == 'refs/heads/draft/owner-only-sso-consent' || github.ref == 'refs/heads/draft/owner-only-direct-entry'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -28,7 +30,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
   owner-ui-fixture:
-    if: github.ref == 'refs/heads/draft/owner-only-sso-consent'
+    if: github.ref == 'refs/heads/draft/owner-only-sso-consent' || github.ref == 'refs/heads/draft/owner-only-direct-entry'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

@@ -73,7 +73,16 @@ try{
 }catch{status.textContent='The canonical Somniel Login could not be loaded. Reload and try again.';}
 `;
 const LOGIN_CSP="default-src 'none'; script-src 'self' https://marcusdhaynes.github.io; style-src 'unsafe-inline'; img-src data: 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
-export function createSomnielAuthHandler({origin,fetcher=fetch,now=Date.now,allowEmailLogin=false}){
+// Existing application authentication remains the default and unchanged. A
+// separately mounted owner-only draft can reuse exactly this canonical UI and
+// provider PKCE exchange without invoking the legacy application's session
+// issuer, vault, phone access or Telegram connection promotion.
+export function createSomnielAuthHandler(options){return createAuthHandler(options,null);}
+export function createOwnerOnlySomnielAuthHandler({registerOwnSession,...options}){
+ if(typeof registerOwnSession!=='function')throw Error('Qualified own identity authority required');
+ return createAuthHandler({...options,allowEmailLogin:false},registerOwnSession);
+}
+function createAuthHandler({origin,fetcher=fetch,now=Date.now,allowEmailLogin=false},registerOwnSession){
  const trusted=new URL(origin);if(trusted.protocol!=='https:'||trusted.origin!==origin)throw Error('Shellagram requires canonical HTTPS origin');
  const flows=new Map(),attempts=new Map();
  const limit=(key,n)=>{const current=attempts.get(key),t=now();if(!current||current.expires<t){attempts.set(key,{count:1,expires:t+60000});return true;}return ++current.count<=n;};
@@ -83,14 +92,15 @@ export function createSomnielAuthHandler({origin,fetcher=fetch,now=Date.now,allo
  async function tokenRequest(path,body){const r=await fetcher(PROJECT+path,{method:'POST',headers:authHeaders,body:JSON.stringify(body),redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Authentication failed');return r.json();}
  async function verifyToken(data){if(!data||typeof data.access_token!=='string'||data.access_token.length>12000)throw Error('Authentication failed');const r=await fetcher(PROJECT+'/auth/v1/user',{headers:{apikey:PUBLIC_KEY,Authorization:'Bearer '+data.access_token},redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Authentication failed');return verifiedSomnielUser(await r.json());}
  function finish(req,res,user,issueSession){const c=cookieValue(req);if(c)flows.delete(hash(c));writeCookie(res,'',0);issueSession(user);}
- return async function authHandler({request:req,response:res,url,issueSession}){
+ return async function authHandler({request:req,response:res,url,issueSession,issueOwnerBrowserSession}){
+  if(registerOwnSession&&typeof issueOwnerBrowserSession!=='function')return response(res,503,{error:'Owner sign-in unavailable'});
   cleanup();const path=url.pathname;const ip=req.socket.remoteAddress||'unknown';
   if(!limit('ip:'+ip,120)||flows.size>10000)return response(res,429,{error:'Try again later.'});
   try{
    if(req.method==='GET'&&(path==='/api/login'||path==='/auth/login')){
-    newFlow(req,res);res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':LOGIN_CSP,'X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff'});res.end(LOGIN_HTML);return;
+    newFlow(req,res);res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':LOGIN_CSP,'X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff'});res.end(registerOwnSession?LOGIN_HTML.replace('<a href="/">Back to Shellagram</a>',''):LOGIN_HTML);return;
    }
-   if(req.method==='GET'&&path==='/auth/login.js'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(LOGIN_JS);return;}
+   if(req.method==='GET'&&path==='/auth/login.js'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(registerOwnSession?LOGIN_JS.replace('then connect your chosen Telegram account by scanning its QR code from an already signed-in Telegram mobile app.','then your independently authorized Telegram connection is checked. An existing valid same-owner connection does not require another QR scan.'):LOGIN_JS);return;}
    const f=flow(req);
    if(!f)return response(res,403,{error:'Login expired. Reload the page.'});
    if(req.method==='GET'&&path==='/auth/options')return response(res,200,{providers:await getSomnielProviders(fetcher),csrf:f.csrf});
@@ -104,8 +114,19 @@ export function createSomnielAuthHandler({origin,fetcher=fetch,now=Date.now,allo
     let stage='token_exchange';
     try{
      const data=await tokenRequest('/auth/v1/token?grant_type=pkce',{auth_code:codes[0],code_verifier:verifier});
-     stage='verified_identity';const user=await verifyToken(data);
-     stage='session_issue';finish(req,res,user,issueSession);res.writeHead(303,{Location:'/', 'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();return;
+     stage='verified_identity';
+     if(registerOwnSession){
+      // The registrar owns this fresh Shellagram OAuth session. Credentials
+      // remain server-side and must never be copied to another app. The
+      // independent owner-mode browser issuer receives only an opaque context.
+      const bound=await registerOwnSession(data);
+      if(!bound||typeof bound.context!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(bound.context)||!uuid.test(bound.uid)||Object.keys(bound).sort().join(',')!=='context,uid')throw Error('Owner identity unavailable');
+      stage='owner_session_issue';const c=cookieValue(req);if(c)flows.delete(hash(c));writeCookie(res,'',0);
+      issueOwnerBrowserSession(bound);
+     }else{
+      const user=await verifyToken(data);stage='session_issue';finish(req,res,user,issueSession);
+     }
+     res.writeHead(303,{Location:'/', 'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();return;
     }catch{
      const key=cookieValue(req);if(key)flows.delete(hash(key));writeCookie(res,'',0);
      console.warn('Shellagram OAuth callback failed:',stage);
@@ -127,7 +148,7 @@ export function createSomnielAuthHandler({origin,fetcher=fetch,now=Date.now,allo
    if(path==='/auth/password'){
     // Canonical panel currently disables email sign-in. Do not expose it
     // independently; only enable after a verified central policy change.
-    if(!allowEmailLogin)return response(res,403,{error:'This sign-in method is disabled by Somniel Login.'});
+    if(registerOwnSession||!allowEmailLogin)return response(res,403,{error:'This sign-in method is disabled by Somniel Login.'});
     if(typeof data.email!=='string'||data.email.length>254||!data.email.includes('@')||typeof data.password!=='string'||!data.password||data.password.length>1024)throw Error('Authentication failed');
     let token;
     if(data.signup===true){
