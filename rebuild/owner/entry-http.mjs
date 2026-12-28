@@ -83,7 +83,7 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
    const url=new URL(req.url,origin),path=url.pathname;rate(req);if(url.origin!==origin||req.headers.host!==u.host||url.username||url.password||url.hash)deny();
    if(deviceAccess&&!url.search&&path==='/tablet/unlock'&&req.method==='POST')return await unlockTablet(req,res);
    if(deviceAccess&&!url.search&&path==='/tablet'&&req.method==='GET'){if(await authenticated(req,res))return redirect(res,'/');return tabletForm(res);}
-   if(deviceAccess&&!url.search&&path==='/api/device/passphrase'&&req.method==='GET'){const s=await authenticated(req,res);if(s?.kind!=='laptop')return json(res,403,{error:'Laptop owner access required'});return json(res,200,{passphrase:await deviceAccess.passphrase(s.context)});}
+   if(deviceAccess&&!url.search&&path==='/api/device/passphrase'&&req.method==='GET'){const s=await authenticated(req,res);if(s?.kind!=='laptop')return json(res,403,{error:'Laptop owner access required'});const digits=await deviceAccess.passphrase(s.context);return json(res,200,{phone:digits,passphrase:digits});}
    if(path==='/auth/login'||path==='/api/login'){
     if(req.method!=='GET')deny();if(await authenticated(req,res))return redirect(res,'/');
     return authHandler({request:req,response:res,url,issueOwnerBrowserSession:v=>issue(req,res,v)});

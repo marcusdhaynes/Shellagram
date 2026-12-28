@@ -34,7 +34,19 @@ export function openDeviceAccess({filename,key,grantTag,grantProfile,now=Date.no
  async function verify(token){try{const s=session(token);if(!s||!await current(s,s.tag))return null;if(s.kind==='tablet'){const g=q('SELECT lookup FROM device_grants WHERE uid=?').get(s.uid);if(!g||s.lookup!==g.lookup)return null;}return s;}catch{return null;}}
  async function verifyOwner(token){const s=await verify(token);if(!s)return null;return {...selectOwner(s),deviceKind:s.kind};}
  async function unlock(passphrase){if(!codeShape(passphrase))deny();prune();const r=q('SELECT * FROM device_grants WHERE lookup=?').get(mac('passphrase',passphrase));if(!r)deny();const g=open('grant:'+r.uid,r.payload);if(!codeShape(g.passphrase)||!timingSafeEqual(Buffer.from(g.passphrase),Buffer.from(passphrase))||!await current(g,g.tag))deny();const o=selectOwner(g),token=rnd(),id=mac('browser',token);q('INSERT INTO device_browsers VALUES(?,NULL,?,?,1)').run(id,seal(id,{...o,binding:rnd(),tag:g.tag,lookup:r.lookup,kind:'tablet',csrf:rnd()}),now()+ttl);return token;}
- async function passphrase(token){const s=await verify(token);if(!s||s.kind!=='laptop')deny();const r=q('SELECT * FROM device_grants WHERE uid=?').get(s.uid);if(!r)deny();const g=open('grant:'+s.uid,r.payload);if(g.tag!==s.tag||g.telegramId!==s.telegramId||!codeShape(g.passphrase))deny();return g.passphrase;}
+ async function passphrase(token){const s=await verify(token);if(!s||s.kind!=='laptop')deny();
+  // Source the number from the linked Telegram account itself (verifiedSelf
+  // via grantProfile), not only the stored grant: grants minted before the
+  // phone-number passphrase change hold a non-digit code, and a grant may be
+  // missing entirely. Refreshing here also rebinds tablet unlock to digits.
+  try{const o=selectOwner(s),profile=await grantProfile(o);
+   if(profile&&profile.tag===s.tag&&phoneDigits(profile.digits)&&await current(o,s.tag)){
+    const digits=phonePassphrase(profile.digits);
+    q('INSERT INTO device_grants VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET lookup=excluded.lookup,payload=excluded.payload').run(o.uid,mac('passphrase',digits),seal('grant:'+o.uid,{...o,tag:s.tag,passphrase:digits,algorithm:'phone-number'}));
+    return digits;
+   }
+  }catch{/* fall through to the stored grant */}
+  const r=q('SELECT * FROM device_grants WHERE uid=?').get(s.uid);if(!r)deny();const g=open('grant:'+s.uid,r.payload);if(g.tag!==s.tag||g.telegramId!==s.telegramId||!codeShape(g.passphrase))deny();return g.passphrase;}
  function cookie(req){const a=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));const t=a.length===1?a[0].slice(cookieName.length+1):null;return opaque(t)?t:null;}
  function setCookie(res,token,age=ttl/1000){const prev=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[...(Array.isArray(prev)?prev:prev?[prev]:[]),cookieName+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+Math.floor(age)]);}
  function forget(token){if(opaque(token))q('DELETE FROM device_browsers WHERE id=?').run(mac('browser',token));}
