@@ -187,3 +187,30 @@ test('approved phone codes bind to fresh verified Telegram accounts without anot
  assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:bCode}})).status,401);
  }finally{await f.close();store.close()}
 });
+
+test('one private key derives a code at ordinary explicit Telegram authorization, without phone enrollment; nonconsenting accounts stay private',async()=>{
+ const store=new Store(':memory:',randomBytes(32)),adapter=mock(),key=randomBytes(32),phones={
+  'SYNTHETIC-ALICE':{id:'100',phone:'15550100001'},'SYNTHETIC-B':{id:'200',phone:'15550100002'},'SYNTHETIC-C':{id:'200',phone:'15550100003'}};
+ let fresh='SYNTHETIC-B';
+ adapter.withClient=async(session,fn)=>fn({session});adapter.verifiedSelf=async c=>phones[c.session];adapter.dialogs=async c=>({items:[{title:c.session,kind:'private'}],next:null});
+ adapter.authorize=async({onQR,onPassword})=>{const selected=fresh;onQR('data:image/png;base64,synthetic',Date.now()+30000);await sleep(10);await onPassword();return {session:selected,verifiedPhone:phones[selected].phone,account:{id:phones[selected].id,name:'Test'}}};
+ const f=await fixture(store,adapter,{phoneAdminUid:'alice'});
+ const derive=phone=>createHmac('sha256',key).update('shellagram-phone-v1:'+phone).digest().subarray(0,12).toString('base64url');
+ async function unlock(code){const r=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(r.status,200);const cookie=r.h.get('set-cookie').split(';')[0],me=await f.request('/api/me',{cookie});return {cookie,csrf:me.data.csrf,id:me.data.user.id}}
+ async function connect(auth,privateConsent){const r=await f.request('/api/telegram/connect',{...auth,method:'POST',data:{consent:true,phoneDerivedConsent:privateConsent}});assert.equal(r.status,202);const path='/api/telegram/connect/'+r.data.flowId;await sleep(25);assert.equal((await f.request(path,auth)).data.state,'password');await f.request(path+'/password',{...auth,method:'POST',data:{password:'synthetic-password'}});await sleep(25);assert.equal((await f.request(path,auth)).data.state,'connected')}
+ try{
+ const a=await f.sign('alice'),b=await f.sign('bob'),c=await f.sign('charlie');
+ store.set('alice',{session:'SYNTHETIC-ALICE',account:{id:'100',name:'A'}});
+ assert.equal((await f.request('/api/access/phone/master',{...b,method:'POST',data:{key:key.toString('hex'),consent:true}})).status,403);
+ assert.equal((await f.request('/api/access/phone/master',{...a,method:'POST',data:{key:key.toString('hex'),consent:false}})).status,400);
+ const configured=await f.request('/api/access/phone/master',{...a,method:'POST',data:{key:key.toString('hex'),consent:true}});assert.equal(configured.status,200);assert.equal(configured.data.configured,true);assert.ok(!JSON.stringify(configured.data).includes(key.toString('hex')));
+ const me=await f.request('/api/me',a);assert.ok(me.data.phoneMasterEnabled);assert.ok(!JSON.stringify(me.data).includes(key.toString('hex')));
+ const tabletA=await unlock(derive('15550100001'));assert.equal(tabletA.id,'alice');
+ assert.equal((await f.request('/api/access/phone/master/revoke',{...tabletA,method:'POST'})).status,403);
+ await connect(b,true);const tabletB=await unlock(derive('15550100002'));assert.equal(tabletB.id,'bob');assert.equal((await f.request('/api/dialogs',tabletB)).data.items[0].title,'SYNTHETIC-B');
+ fresh='SYNTHETIC-C';await connect(c,false);assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:derive('15550100003')}})).status,401);
+ assert.equal((await f.request('/api/access/phone/master/revoke',{...a,method:'POST'})).status,200);
+ assert.equal((await f.request('/api/dialogs',tabletB)).status,401);assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:derive('15550100001')}})).status,401);
+ assert.equal((await f.request('/api/me',b)).data.telegram.connected,true);
+ }finally{await f.close();store.close()}
+});

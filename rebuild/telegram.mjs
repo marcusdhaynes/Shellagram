@@ -47,7 +47,7 @@ export class TelegramAdapter{
     await wait(Math.max(250,Math.min(30000,latestExpiry-Date.now())));
    }
    if(!user||user.bot)throw Error('Authorization cancelled or unavailable');
-   const verifiedPhone=typeof user.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(user.phone)?user.phone:null;authorized=true;return {session:client.session.save(),verifiedPhone,account:{id:text(user.id),name:[user.firstName,user.lastName].filter(Boolean).join(' ')||'Telegram account'}};
+   let verifiedPhone=typeof user.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(user.phone)?user.phone:null;if(!verifiedPhone){try{const self=await client.getMe();if(text(self.id)===text(user.id)&&typeof self.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(self.phone))verifiedPhone=self.phone}catch{/* Missing phone is not authorized for phone-derived access. */}}authorized=true;return {session:client.session.save(),verifiedPhone,account:{id:text(user.id),name:[user.firstName,user.lastName].filter(Boolean).join(' ')||'Telegram account'}};
   }finally{
     signal.removeEventListener('abort',stop);try{client.removeEventHandler(update,raw)}catch{}
     if(!authorized){try{await client.invoke(new Api.updates.GetState());await client.invoke(new Api.auth.LogOut({}))}catch{/* durable pending cleanup retries after QR expiry */}}
