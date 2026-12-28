@@ -10,7 +10,7 @@ const assert=require('node:assert/strict');
  if(u.pathname.startsWith('/api/')){
  if(u.pathname==='/api/me'&&req.headers.cookie?.includes('tablet-fixture=1'))return json({user:{id:'test',name:'Tablet access'},telegram:{connected:true,account:{name:'Synthetic Telegram'}},csrf:'synthetic',configured:true,tabletAccess:true});
  if(u.pathname==='/api/me'&&req.headers.cookie?.includes('fresh-fixture=1'))return json({user:null,telegram:{connected:false},configured:true});
- if(u.pathname==='/api/access/unlock'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{if(JSON.parse(b).code!=='abcdefghijklmnopqrstuvwxyz'.slice(0,24)){res.statusCode=401;return json({error:'Invalid'})}res.setHeader('Set-Cookie','tablet-fixture=1; Path=/; HttpOnly');json({ok:true})});return;}
+ if(u.pathname==='/api/access/unlock'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{if(JSON.parse(b).code!=='abcdefghijklmnopqrstuvwxyz'.slice(0,16)){res.statusCode=401;return json({error:'Invalid'})}res.setHeader('Set-Cookie','tablet-fixture=1; Path=/; HttpOnly');json({ok:true})});return;}
  if(u.pathname==='/api/me')return json({user:{id:'test',name:'Synthetic user'},telegram:{connected,account:{name:'Synthetic Telegram'}},csrf:'synthetic',configured:true});
  if(req.method!=='GET'&&req.headers['x-csrf-token']!=='synthetic'){res.statusCode=403;return res.end()}
  if(u.pathname==='/api/telegram/connect'&&req.method==='POST'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{consent=JSON.parse(b).consent===true;json({flowId:'synthetic',state:'qr',qrDataUrl:'data:image/png;base64,iVBORw0KGgo='})});return}
@@ -42,8 +42,8 @@ const assert=require('node:assert/strict');
  const tabletContext=await browser.newContext({viewport:{width:390,height:780}});
  await tabletContext.addCookies([{name:'fresh-fixture',value:'1',url:'http://127.0.0.1:'+server.address().port}]);
  const tabletPage=await tabletContext.newPage();await tabletPage.goto('http://127.0.0.1:'+server.address().port);
- await tabletPage.locator('#tablet-code').waitFor();await tabletPage.locator('#tablet-code').fill('wrong');await tabletPage.getByRole('button',{name:'Unlock',exact:true}).click();await tabletPage.getByText('Access code was not accepted.').waitFor();
- await tabletPage.locator('#tablet-code').fill('abcdefghijklmnopqrstuvwxyz'.slice(0,24));await tabletPage.getByRole('button',{name:'Unlock',exact:true}).click();await tabletPage.getByRole('button',{name:/Saved Messages/}).waitFor();
+ await tabletPage.locator('#tablet-code').waitFor();await tabletPage.locator('#tablet-code').fill('wrong');await tabletPage.getByRole('button',{name:'Unlock',exact:true}).click();await tabletPage.getByText('Passphrase was not accepted.').waitFor();
+ await tabletPage.locator('#tablet-code').fill('abcdefghijklmnopqrstuvwxyz'.slice(0,16));await tabletPage.getByRole('button',{name:'Unlock',exact:true}).click();await tabletPage.getByRole('button',{name:/Saved Messages/}).waitFor();
  await tabletPage.getByRole('button',{name:'Account',exact:true}).click();assert.equal(await tabletPage.locator('#tablet-management').isVisible(),false);assert.equal(await tabletPage.locator('#disconnect').isVisible(),false);assert.equal(await tabletPage.locator('#tablet-logout').isVisible(),true);
  await tabletContext.close();console.log('PASS clean tablet private access, wrong code rejected, no account management controls.');
  console.log('PASS synthetic Chromium desktop/mobile: consent, QR, 2FA, chats, files, search, protected media, safe rendering and disconnect.');

@@ -25,8 +25,8 @@ async function status(){
  }catch(e){if(generation===epoch){text('welcome-error',e.message);text('connection','Service unavailable');show('sign-in');}}
 }
 $('sign-in').onclick=()=>{location.assign('/api/login')};
-$('tablet-unlock').onsubmit=async e=>{e.preventDefault();const code=$('tablet-code').value.trim();$('tablet-code').value='';try{const r=await fetch('/api/access/unlock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});if(!r.ok)throw Error(r.status===429?'Too many attempts. Wait a minute.':'Access code was not accepted.');await status()}catch(e){text('welcome-error',e.message)}};
-$('tablet-generate').onclick=async()=>{if(!confirm('Enable read-only access to your Telegram cloud content for anyone who holds the private code? Keep it secure.'))return;try{const r=await mutation('/api/access/create','POST',{consent:true});text('tablet-generated',r.code)}catch(e){text('disconnect-error',e.message)}};
+$('tablet-unlock').onsubmit=async e=>{e.preventDefault();const code=$('tablet-code').value.trim();$('tablet-code').value='';try{const r=await fetch('/api/access/unlock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});if(!r.ok)throw Error(r.status===429?'Too many attempts. Wait a minute.':'Passphrase was not accepted.');await status()}catch(e){text('welcome-error',e.message)}};
+$('tablet-generate').onclick=async()=>{if(!confirm('Enable read-only access to your Telegram cloud content for anyone who holds the private passphrase? Keep it secure.'))return;try{const r=await mutation('/api/access/create','POST',{consent:true});text('tablet-generated',r.code)}catch(e){text('disconnect-error',e.message)}};
 $('tablet-revoke').onclick=async()=>{try{await mutation('/api/access/revoke','POST',{});text('tablet-generated','Tablet access revoked.')}catch(e){text('disconnect-error',e.message)}};
 $('tablet-logout').onclick=async()=>{try{await mutation('/api/logout','POST',{});resetSession()}catch(e){text('disconnect-error',e.message)}};
 $('account-dialog').addEventListener('close',()=>text('tablet-generated',''));

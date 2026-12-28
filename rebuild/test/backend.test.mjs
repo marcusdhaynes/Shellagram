@@ -88,7 +88,7 @@ test('owner-enabled tablet access is private, read-only, account-scoped, durable
  assert.equal((await f.request('/api/access/create',{...a,method:'POST',data:{consent:false}})).status,400);
  assert.equal((await f.request('/api/access/create',{...b,method:'POST',data:{consent:true}})).status,409);
  assert.equal((await f.request('/api/dialogs')).status,401);
- const created=await f.request('/api/access/create',{...a,method:'POST',data:{consent:true}});assert.equal(created.status,200);const code=created.data.code;assert.match(code,/^[A-Za-z0-9_-]{24}$/);
+ const created=await f.request('/api/access/create',{...a,method:'POST',data:{consent:true}});assert.equal(created.status,200);const code=created.data.code;assert.match(code,/^[A-Za-z0-9_-]{16}$/);
  assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code},site:'https://evil.example'})).status,403);
  assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:'bad'}})).status,401);
  const unlocked=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(unlocked.status,200);assert.match(unlocked.h.get('set-cookie'),/Secure; HttpOnly/);

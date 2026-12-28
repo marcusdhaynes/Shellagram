@@ -22,9 +22,9 @@ not part of this qualification candidate. See deploy/DEPLOYMENT.md for
 app-specific infrastructure and mandatory production acceptance.
 
 ## Private tablet access
-An explicitly authenticated and connected Somniel owner may generate a random 144-bit
-private access code from Account. Enter that code on a fresh browser at the normal
-Shellagram site. The code is never stored in plaintext, never passed in a URL,
+An explicitly authenticated and connected Somniel owner may generate a random 96-bit, 16-character
+private passphrase from Account. Enter that code on a fresh browser at the normal
+Shellagram site. Existing 24-character codes also work. The passphrase is never stored in plaintext, never passed in a URL,
 and is only displayed once to the authenticated owner. It permits read-only
 access to the owner's linked Telegram cloud account, not connection management,
 and remains valid until revoked, rotated, Telegram disconnected, or the linked
