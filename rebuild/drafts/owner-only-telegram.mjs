@@ -14,14 +14,15 @@ const uid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const tg=x=>typeof x==='string'&&/^\d{1,24}$/.test(x);
 const reject=()=>{throw Error('Owner authorization rejected');};
 const only=(x,fields)=>{if(!x||typeof x!=='object'||Object.keys(x).some(k=>!fields.includes(k)))reject();};
-export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyPrivateService,now=Date.now,ttl=120000}){
+export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyPrivateService,verifyAppOwner=null,allowOwnerAppFixture=false,now=Date.now,ttl=120000}){
  if(!filename||!Buffer.isBuffer(key)||key.length!==32||!telegram?.configured||![verifyOwner,verifyPrivateService].every(x=>typeof x==='function'))reject();
  if(filename!==':memory:'){mkdirSync(dirname(filename),{recursive:true,mode:0o700});try{if(lstatSync(filename).isSymbolicLink())reject();}catch(e){if(e.code!=='ENOENT')throw e;}}
  const db=new DatabaseSync(filename);if(filename!==':memory:')chmodSync(filename,0o600);
  db.exec(`PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF;
  CREATE TABLE IF NOT EXISTS owner_connections(uid TEXT PRIMARY KEY,payload TEXT NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS owner_pending(id TEXT PRIMARY KEY,payload TEXT NOT NULL,cleanup_at INTEGER NOT NULL) STRICT;`);
- const sql=q=>db.prepare(q),flows=new Map();
+ const sql=q=>db.prepare(q),flows=new Map(),handles=new Map();
+ if(verifyAppOwner!==null&&(!allowOwnerAppFixture||typeof verifyAppOwner!=='function'))reject();
  const seal=(aad,obj)=>{const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv);c.setAAD(Buffer.from(aad));const b=Buffer.concat([c.update(JSON.stringify(obj)),c.final()]);return Buffer.concat([iv,c.getAuthTag(),b]).toString('base64url');};
  const open=(aad,payload)=>{const b=Buffer.from(payload,'base64url'),d=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));d.setAAD(Buffer.from(aad));d.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]).toString());};
  async function auth(context,serviceContext,expected){
@@ -88,6 +89,32 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   }
  }
  async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);return {connected:await connected(x)};}
+ async function appAuth(context){
+  if(!allowOwnerAppFixture||typeof verifyAppOwner!=='function')reject();const x=await verifyAppOwner(context);
+  if(!x||x.ownerOnly!==true||!uid(x.uid)||!tg(x.telegramId)||!opaque(x.binding))reject();
+  return {uid:x.uid,telegramId:x.telegramId,binding:x.binding};
+ }
+ async function appRow(context){const x=await appAuth(context),r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId)reject();return {x,r};}
+ const cleanText=(v,n)=>typeof v==='string'?v.slice(0,n):'';
+ const capDialog=(x,d)=>{for(const [k,v] of handles)if(v.expires<=now())handles.delete(k);if(handles.size>=1000)reject();const k=random();handles.set(k,{uid:x.uid,binding:x.binding,dialog:d,expires:now()+120000});return k;};
+ async function appStatus(context){const x=await appAuth(context);return {uid:x.uid,connected:await connected(x)};}
+ async function appDialogs(context,limit=30){
+  if(!Number.isInteger(limit)||limit<1||limit>40)reject();const {x,r}=await appRow(context);
+  return telegram.withClient(r.session,async c=>{const self=await telegram.verifiedSelf(c);if(String(self?.id)!==x.telegramId)reject();
+   const page=await telegram.dialogs(c,{offset:0,limit});if(!Array.isArray(page.items))reject();
+   return {items:page.items.slice(0,limit).map(d=>({id:capDialog(x,d),title:cleanText(d.title,200),kind:['saved','private','group','channel'].includes(d.kind)?d.kind:'private',unread:Number.isSafeInteger(d.unread)&&d.unread>=0?d.unread:0,preview:cleanText(d.preview,250),date:cleanText(d.date,30)})),nextCursor:null};
+  });
+ }
+ async function appMessages(context,dialogId,limit=30){
+  if(!opaque(dialogId)||!Number.isInteger(limit)||limit<1||limit>40)reject();
+  const {x,r}=await appRow(context),h=handles.get(dialogId);if(!h||h.uid!==x.uid||h.binding!==x.binding||h.expires<=now())reject();
+  return telegram.withClient(r.session,async c=>{if(String((await telegram.verifiedSelf(c))?.id)!==x.telegramId)reject();const page=await telegram.messages(c,h.dialog,{offset:0,limit});if(!Array.isArray(page.items))reject();
+   // Bounded synthetic-test view only. No raw handles, bulk export or media URLs.
+   return {items:page.items.slice(0,limit).map(m=>({id:random(),text:cleanText(m.text,4096),date:cleanText(m.date,30),sender:cleanText(m.sender,100),outgoing:!!m.outgoing,...(m.media?{media:{kind:cleanText(m.media.kind,20),protected:true}}:{})})),nextCursor:null};
+  });
+ }
+ async function appRevoke(context){const {x,r}=await appRow(context);await telegram.disconnect(r.session);sql('DELETE FROM owner_connections WHERE uid=?').run(x.uid);for(const [k,h] of handles)if(h.uid===x.uid)handles.delete(k);return {ok:true};}
+
  async function close(){for(const f of flows.values()){f.controller.abort();clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
- return Object.freeze({start,status,cancel,ownerStatus,cleanupExpired,close});
+ return Object.freeze({start,status,cancel,ownerStatus,cleanupExpired,close,...(allowOwnerAppFixture?{appStatus,appDialogs,appMessages,appRevoke}:{})});
 }
