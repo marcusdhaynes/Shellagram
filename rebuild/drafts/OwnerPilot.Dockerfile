@@ -5,7 +5,7 @@ WORKDIR /srv
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund
 COPY telegram.mjs ./
-COPY drafts/owner-only-telegram.mjs drafts/owner-only-consent-http.mjs drafts/owner-pilot-runtime.mjs ./drafts/
+COPY drafts/owner-only-telegram.mjs drafts/owner-only-consent-http.mjs drafts/owner-pilot-runtime.mjs drafts/private-owner-live-client.mjs ./drafts/
 RUN mkdir -p /data && chown node:node /data && chmod 0700 /data
 USER node
 VOLUME ["/data"]
