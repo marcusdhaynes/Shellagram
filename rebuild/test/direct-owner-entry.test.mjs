@@ -76,7 +76,7 @@ async function fixture({viewer=false,direct=false,twoStep=false}={}){
   const first=await ownerService.start({context:b.context,serviceContext:privateContext,consent:true});
   for(let i=0;i<60;i++){const v=await ownerService.status({context:b.context,serviceContext:privateContext,flowId:first.flowId});if(v.state==='connected')return b;await tick();}throw Error('fixture consent did not complete');
  }
- const f={call,login,qualify,actor,attempts,get authCount(){return authCount},get authorizationCount(){return authorizationCount},get disconnectCount(){return disconnectCount},
+ const f={call,login,qualify,actor,attempts,port:server.address().port,get authCount(){return authCount},get authorizationCount(){return authorizationCount},get disconnectCount(){return disconnectCount},
   revokeAllTelegram:()=>{for(const v of telegramSessions.values())v.live=false;},
   invalidateAllIdentity:()=>{for(const k of sessions.keys())sessions.set(k,false);},
   close:async()=>{if(closed)return;closed=true;await new Promise(r=>server.close(r));entry.close();await ownerService.close();identity.close();}};
@@ -175,4 +175,30 @@ test('official two-step verification is bound to the authenticated QR flow and n
  for(let i=0;i<30;i++){status=await f.call(path,{cookies});if(status.json().state==='connected')break;await tick();}
  assert.equal(status.json().state,'connected');
  assert.equal((await f.call(path+'/password',args)).status,403);
+});
+
+test('actual production viewer browser: separately authenticated tablet, same owner, no legacy controls, revocation', {skip:process.env.OWNER_VIEW_BROWSER!=='1'},async t=>{
+ const {chromium}=await import('playwright');const f=await fixture({viewer:true});t.after(()=>f.close());await f.qualify();
+ const browser=await chromium.launch({headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
+ async function contextFor(cookies){
+  const context=await browser.newContext({viewport:{width:820,height:1180}});
+  if(cookies.length)await context.addCookies(cookies.map(c=>{const i=c.indexOf('=');return{name:c.slice(0,i),value:c.slice(i+1),url:origin,secure:true,httpOnly:true};}));
+  await context.route('**/*',async route=>{
+   const req=route.request(),u=new URL(req.url());if(u.origin!==origin){await route.abort();return;}
+   const headers=await req.allHeaders();headers.host=host;delete headers['content-length'];delete headers['accept-encoding'];
+   const r=await fetch('http://127.0.0.1:'+f.port+u.pathname+u.search,{method:req.method(),headers,body:req.postDataBuffer()||undefined,redirect:'manual'});
+   await route.fulfill({status:r.status,headers:Object.fromEntries(r.headers.entries()),body:Buffer.from(await r.arrayBuffer())});
+  });
+  return context;
+ }
+ const laptop=await f.login(),tablet=await f.login(),ctx=await contextFor(tablet.cookies),page=await ctx.newPage();
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin);
+ await page.getByRole('button',{name:/Authorized fixture chat/}).click();await page.getByRole('button',{name:'Chat view',exact:true}).click();await page.getByText('Authorized fixture message',{exact:true}).waitFor();
+ await page.locator('#settings').click();for(const id of ['tablet-management','phone-passphrase-section','phone-management','tablet-unlock'])assert.equal(await page.locator('#'+id).isVisible(),false);
+ assert.deepEqual(errors,[]);
+ const anonymous=await contextFor([]);const otherPage=await anonymous.newPage();await otherPage.goto(origin);assert.equal(await otherPage.getByText('Authorized fixture message',{exact:true}).count(),0);
+ const me=(await f.call('/api/me',{cookies:laptop.cookies})).json();
+ assert.equal((await f.call('/api/telegram/disconnect',{method:'POST',cookies:laptop.cookies,body:{},csrf:me.csrf})).status,200);
+ await page.reload();await page.getByText('Telegram connected',{exact:true}).waitFor({state:'hidden'});
+ assert.equal(await page.getByText('Authorized fixture message',{exact:true}).count(),0);
 });

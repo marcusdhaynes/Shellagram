@@ -23,4 +23,5 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+      - run: OWNER_VIEW_BROWSER=1 node --test test/direct-owner-entry.test.mjs
       - run: docker build -f Dockerfile.owner -t shellagram-owner-qualification .
