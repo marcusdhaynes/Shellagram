@@ -4,7 +4,7 @@ const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
 (async()=>{
- let connected=false, consent=false, phase='pending', deleted=false, photoAttempts=0, calendarRequests=0;
+ let connected=false, consent=false, phase='pending', deleted=false, photoAttempts=0, calendarRequests=0, cacheMonthStarts=new Map(), cacheResumeRequests=0;
  const server=createServer((req,res)=>{
  const u=new URL(req.url,'http://127.0.0.1'); const json=d=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(d))};
  if(u.pathname.startsWith('/api/')){
@@ -17,9 +17,15 @@ const assert=require('node:assert/strict');
  if(u.pathname==='/api/telegram/connect'&&req.method==='POST'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{consent=JSON.parse(b).consent===true;json({flowId:'synthetic',state:'qr',qrDataUrl:'data:image/png;base64,iVBORw0KGgo='})});return}
  if(u.pathname==='/api/telegram/connect/synthetic'){if(phase==='connected')connected=true;return json({flowId:'synthetic',state:phase})}
  if(u.pathname==='/api/telegram/connect/synthetic/password'){phase='connected';connected=true;return json({flowId:'synthetic',state:'connected'})}
- if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'},{id:'3',title:'Long synthetic chat',kind:'private'},{id:'4',title:'Media synthetic chat',kind:'private'}]});
+ if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'},{id:'3',title:'Long synthetic chat',kind:'private'},{id:'4',title:'Media synthetic chat',kind:'private'},{id:'5',title:'Calendar cache fixture',kind:'private'}]});
  if(u.pathname==='/api/media/photo-fixture'){if(++photoAttempts===1){res.statusCode=429;return res.end()}const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6x8AAAAASUVORK5CYII=','base64');res.writeHead(200,{'Content-Type':'image/png','Content-Length':png.length});return res.end(png)}
  if(u.pathname==='/api/dialogs/4/messages')return json({items:[{id:'p',text:'Image in conversation',media:{kind:'photo',name:'fixture.png',mime:'image/png',previewUrl:'/api/media/photo-fixture?preview=1',downloadUrl:'/api/media/photo-fixture?download=1'}},{id:'v',text:'Video in conversation',media:{kind:'video',name:'clip.mp4',mime:'video/mp4',previewUrl:'/api/media/video-fixture'}},{id:'a',text:'Voice in conversation',media:{kind:'voice',name:'voice.ogg',mime:'audio/ogg',previewUrl:'/api/media/voice-fixture'}}]});
+ if(u.pathname==='/api/dialogs/5/calendar-bounds')return json({first:Math.floor(+new Date(2023,10,1,12)/1000),last:Math.floor(+new Date(2023,11,31,12)/1000)});
+ if(u.pathname==='/api/dialogs/5/calendar-month'){
+  const edges=u.searchParams.get('edges').split(',').map(Number),month=new Date(edges[0]*1000).getMonth(),cursor=u.searchParams.get('cursor');
+  if(!cursor){cacheMonthStarts.set(month,(cacheMonthStarts.get(month)||0)+1);return json(month===11?{days:[1],nextCursor:'resume',retryRequired:true}:{days:[2],nextCursor:null})}
+  cacheResumeRequests++;return json({days:[4,31],nextCursor:null})
+ }
  if(u.pathname==='/api/dialogs/3/calendar-bounds')return json({first:Math.floor(+new Date(2023,10,13,12)/1000),last:Math.floor(+new Date(2023,10,16,12)/1000)});
  if(u.pathname==='/api/dialogs/3/calendar-month')return json({days:[13,14,16],nextCursor:null});
  if(u.pathname==='/api/dialogs/3/messages'&&u.searchParams.has('dayStart')){calendarRequests++;const d=Number(u.searchParams.get('dayStart'));if(new Date(d*1000).getDate()===16)return json({items:[{id:'vid',text:'Video',date:d+60,media:{kind:'video',name:'fixture.mp4',mime:'video/mp4',previewUrl:'/api/media/video-fixture'}},{id:'voice',text:'Voice',date:d+50,media:{kind:'voice',name:'fixture.ogg',mime:'audio/ogg',previewUrl:'/api/media/voice-fixture'}},{id:'sticker',text:'Sticker',date:d+40,media:{kind:'photo',sticker:true,name:'fixture-sticker.webp',mime:'image/webp',previewUrl:'/api/media/sticker-fixture'}},{id:'picture',text:'Picture',date:d+30,media:{kind:'photo',name:'fixture-image.png',mime:'image/png',previewUrl:'/api/media/photo-fixture'}}]});return json({items:[{id:'date-'+d,text:'Day record '+d,sender:'Fixture',outgoing:true,date:d+60}]})}
@@ -71,6 +77,12 @@ const assert=require('node:assert/strict');
  assert.equal(await page.locator('.virtual-file-entry').count(),1);assert.equal(await page.locator('.virtual-file-entry a[download]').count(),0);if(folder==='Voice'){await page.locator('.virtual-file-summary').click();await page.locator('audio[controls]').waitFor();}
  await page.getByRole('button',{name:'Return to daily folders'}).click();await page.locator('#virtual-files').waitFor();}
  assert.equal(await page.locator('.view-pills button[aria-pressed="true"]').count(),1);console.log('PASS virtual media category isolation, click to open, no new download and exclusive navigation.');
+ await page.getByRole('button',{name:/Calendar cache fixture/}).click();await page.locator('#calendar-panel').waitFor();await page.getByRole('button',{name:'Retry calendar'}).waitFor();
+ assert.equal(await page.locator('.calendar-cell.has-messages').count(),1);assert.equal(cacheMonthStarts.get(11),1);
+ await page.getByRole('button',{name:'Previous month'}).click();await page.locator('#calendar-grid button[data-day="2023-11-02"].has-messages').waitFor();assert.equal(cacheMonthStarts.get(10),1);
+ await page.getByRole('button',{name:'Next month'}).click();await page.locator('#calendar-grid button[data-day="2023-12-31"].has-messages').waitFor();assert.equal(await page.locator('.calendar-cell.has-messages').count(),3);assert.equal(cacheMonthStarts.get(11),1);assert.equal(cacheResumeRequests,1);
+ await page.getByRole('button',{name:'Previous month'}).click();await page.locator('#calendar-grid button[data-day="2023-11-02"].has-messages').waitFor();assert.equal(cacheMonthStarts.get(10),1);await page.getByRole('button',{name:'Next month'}).click();await page.locator('#calendar-grid button[data-day="2023-12-31"].has-messages').waitFor();assert.equal(cacheMonthStarts.get(11),1);assert.equal(cacheResumeRequests,1);
+ console.log('PASS partially loaded month resumed and both completed months reused without new fetches.');
  console.log('PASS local calendar picker, selected day isolation and return to full chat.');
  await page.getByRole('button',{name:/Media synthetic chat/}).click();await page.locator('#calendar-panel').waitFor();await page.getByRole('button',{name:'Chat view',exact:true}).click();await page.getByText('Image in conversation',{exact:true}).waitFor();await page.locator('#results').evaluate(n=>{n.scrollTop=n.scrollHeight});await page.waitForFunction(()=>{const i=document.querySelector('img.inline-image');return i?.complete&&i.naturalWidth>0});assert.equal(photoAttempts,2);assert.equal(await page.locator('article').filter({hasText:'Image in conversation'}).locator('img').count(),1);assert.equal(await page.locator('article').filter({hasText:'Video in conversation'}).locator('video[controls]').count(),1);assert.equal(await page.locator('article').filter({hasText:'Voice in conversation'}).locator('audio[controls]').count(),1);console.log('PASS visible photo retry and inline video/audio placement.');
  await page.getByRole('button',{name:'Files',exact:true}).click();await page.getByText('Cloud files').waitFor();await page.locator('#file-kind').selectOption('document');await page.getByText('Synthetic message').waitFor();

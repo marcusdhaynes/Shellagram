@@ -123,23 +123,34 @@ function paintCalendar(){
  $('calendar-date-input').max=calendarRange.last;$('calendar-date-input').min=calendarRange.first;$('calendar-date-input').disabled=false;$('calendar-date-go').disabled=false;
 }
 function calendarURL(suffix){return '/api/dialogs/'+encodePath(activeDialog.id)+'/calendar-'+suffix}
-async function calendarFetch(path,signal){for(let attempt=0;;attempt++){try{return await api(path,{signal})}catch(e){if(signal.aborted||e.status!==429||attempt>=3)throw e;await new Promise(r=>setTimeout(r,400*2**attempt));if(signal.aborted)throw new DOMException('Cancelled','AbortError')}}}
+async function calendarFetch(path,signal){for(let attempt=0;;attempt++){try{return await api(path,{signal})}catch(e){if(signal.aborted||![429,503].includes(e.status)||attempt>=3)throw e;await new Promise(r=>setTimeout(r,500*2**attempt));if(signal.aborted)throw new DOMException('Cancelled','AbortError')}}}
 async function loadCalendarMonth(){
  if(!calendarView||!calendarRange?.first||!calendarMonth)return;stopCalendarRequest();
- const controller=new AbortController();calendarController=controller;const signal=controller.signal,key=monthKey(calendarMonth),cached=monthCache.get(key);
+ const controller=new AbortController();calendarController=controller;const signal=controller.signal,key=monthKey(calendarMonth),cached=monthCache.get(key);show('calendar-retry',false);
  if(cached?.complete){paintCalendar();text('calendar-status','Highlighted days contain messages.');return}
- const record={days:new Set(),complete:false};monthCache.set(key,record);const first=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1),last=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
- const edges=Array.from({length:last+1},(_,i)=>Math.floor(+new Date(first.getFullYear(),first.getMonth(),i+1,0,0,0,0)/1000));let cursor=null;text('calendar-status','Checking this month…');paintCalendar();
- try{let pages=0;do{const result=await calendarFetch(calendarURL('month')+'?'+query({edges:edges.join(','),cursor}),signal);if(signal.aborted||!calendarView||!calendarMonth||monthKey(calendarMonth)!==key)return;for(const day of result.days||[])if(Number.isInteger(day)&&day>=1&&day<=last)record.days.add(day);cursor=result.nextCursor||null;paintCalendar();if(cursor)await new Promise(r=>setTimeout(r,200));pages++;}while(cursor&&pages<9&&!signal.aborted);if(signal.aborted)return;record.complete=!cursor;text('calendar-status',record.complete?'Highlighted days contain messages.':'Calendar check incomplete. Reopen to retry.');}
- catch(e){if(!signal.aborted){text('calendar-status','Could not finish checking this month. Retry by opening the calendar again.');monthCache.delete(key)}}
+ const record=cached||{days:new Set(),complete:false,cursor:null};monthCache.set(key,record);const first=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1),last=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();
+ const edges=Array.from({length:last+1},(_,i)=>Math.floor(+new Date(first.getFullYear(),first.getMonth(),i+1,0,0,0,0)/1000));text('calendar-status','Checking this month…');paintCalendar();
+ let restarted=false,pages=0;
+ try{do{
+   let result;try{result=await calendarFetch(calendarURL('month')+'?'+query({edges:edges.join(','),cursor:record.cursor}),signal)}catch(e){if(!signal.aborted&&e.status===404&&record.cursor&&!restarted){record.cursor=null;restarted=true;continue}throw e}
+   if(signal.aborted||!calendarView||!calendarMonth||monthKey(calendarMonth)!==key)return;
+   for(const day of result.days||[])if(Number.isInteger(day)&&day>=1&&day<=last)record.days.add(day);
+   record.cursor=result.nextCursor||null;record.complete=!record.cursor&&!result.retryRequired;paintCalendar();pages++;
+   if(record.complete){text('calendar-status','Highlighted days contain messages.');return}
+   if(result.retryRequired){text('calendar-status','Partially checked. Highlighted days are confirmed; other days may still need checking.');show('calendar-retry');return}
+   text('calendar-status','Checking this month… '+record.days.size+' active days confirmed.');
+   if(record.cursor)await new Promise(r=>setTimeout(r,300));
+ }while(record.cursor&&pages<16&&!signal.aborted);
+ if(!signal.aborted&&!record.complete){text('calendar-status','Calendar check incomplete; confirmed days retained.');show('calendar-retry');}}
+ catch(e){if(!signal.aborted){text('calendar-status','Calendar check interrupted; confirmed days retained. Retry to check remaining days.');show('calendar-retry')}}
 }
 async function openCalendar(){
- if(!isHistory())return;stopCalendarRequest();calendarView=true;fileView=false;transcriptView=false;fileFolder='root';viewEpoch++;resultBusy=false;clearImagePreviews();$('results').replaceChildren();resultCursor=null;setHistoryLayout();notice('');show('more-results',false);paintCalendar();
+ if(!isHistory())return;stopCalendarRequest();calendarView=true;fileView=false;transcriptView=false;fileFolder='root';show('calendar-retry',false);viewEpoch++;resultBusy=false;clearImagePreviews();$('results').replaceChildren();resultCursor=null;setHistoryLayout();notice('');show('more-results',false);paintCalendar();
  if(calendarRange){if(!calendarRange.first){text('calendar-status','This conversation has no messages.');return}calendarMonth=localDay(calendarDay||calendarRange.last);calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1);$('calendar-date-input').value=calendarDay||calendarRange.last;paintCalendar();void loadCalendarMonth();return}
  const controller=new AbortController();calendarController=controller;const signal=controller.signal;try{const bounds=await calendarFetch(calendarURL('bounds'),signal);if(signal.aborted||!calendarView)return;
  if(bounds.first==null||bounds.last==null){calendarRange={first:null,last:null};paintCalendar();text('calendar-status','This conversation has no messages.');return}
  calendarRange={first:dayKey(new Date(bounds.first*1000)),last:dayKey(new Date(bounds.last*1000))};const chosen=validCalendarDay(calendarDay)?calendarDay:calendarRange.last;calendarMonth=localDay(chosen);calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1);$('calendar-date-input').value=chosen;paintCalendar();void loadCalendarMonth();
- }catch(e){if(!signal.aborted){text('calendar-status','Could not check conversation dates. Return to full chat and retry.');paintCalendar()}}
+ }catch(e){if(!signal.aborted){text('calendar-status','Could not check conversation dates. Retry.');show('calendar-retry');paintCalendar()}}
 }
 function moveCalendarMonth(step){if(!calendarMonth||!calendarRange?.first)return;const m=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+step,1),key=monthKey(m);if(key<calendarRange.first.slice(0,7)||key>calendarRange.last.slice(0,7))return;calendarMonth=m;paintCalendar();void loadCalendarMonth()}
 const folderLabels={videos:'Videos',voice:'Voice',stickers:'Stickers',pictures:'Pictures',messages:'Messages.txt'};
@@ -152,7 +163,7 @@ function selectFolder(folder){if(!fileView||!calendarDay||!Object.hasOwn(folderL
 function returnFolders(){if(!fileView)return;fileFolder='root';transcriptView=false;viewEpoch++;resultBusy=false;resultCursor=null;clearImagePreviews();$('results').replaceChildren();setHistoryLayout();notice('')}
 function matchesFolder(msg){const m=msg.media;if(!m)return false;if(fileFolder==='stickers')return m.sticker===true;if(m.sticker)return false;if(fileFolder==='pictures')return m.kind==='photo';if(fileFolder==='videos')return m.kind==='video';if(fileFolder==='voice')return m.kind==='voice';return true}
 $('calendar-toggle').onclick=openCalendar;$('chat-view-toggle').onclick=()=>{if(calendarDay&&!calendarView&&fileView)chooseDay(calendarDay,false);else returnFullChat()};$('file-view-toggle').onclick=()=>{const key=validCalendarDay(calendarDay)?calendarDay:calendarRange?.last;if(key)chooseDay(key,true)};
-$('calendar-prev-month').onclick=()=>moveCalendarMonth(-1);$('calendar-next-month').onclick=()=>moveCalendarMonth(1);
+$('calendar-retry').onclick=()=>{if(calendarRange?.first)void loadCalendarMonth();else void openCalendar()};$('calendar-prev-month').onclick=()=>moveCalendarMonth(-1);$('calendar-next-month').onclick=()=>moveCalendarMonth(1);
 $('calendar-date-form').onsubmit=e=>{e.preventDefault();chooseDay($('calendar-date-input').value)};
 $('calendar-prev-day').onclick=()=>stepDay(-1);$('calendar-next-day').onclick=()=>stepDay(1);
 $('calendar-full-chat').onclick=returnFullChat;$('calendar-exit').onclick=returnFullChat;$('virtual-folder-back').onclick=returnFolders;
@@ -161,7 +172,7 @@ $('virtual-file-more').onclick=()=>loadResults();
 function resultPath(){const params={cursor:resultCursor,limit:40};if(mode==='files')return '/api/files?'+query({...params,kind:$('file-kind').value});if(mode==='search')return '/api/search?'+query({...params,q:activeQuery});if(activeDialog)return '/api/dialogs/'+encodePath(activeDialog.id)+'/messages?'+query({...params,q:activeQuery,direction:isHistory()&&historyDirection==='oldest'?'oldest':undefined,...(isHistory()&&calendarDay?dayBounds(calendarDay):{})});return null}
 function jumpHistory(direction){if(!isHistory()||calendarDay)return;viewEpoch++;resultBusy=false;historyDirection=direction;historyRetry=false;void loadResults(true)}
 $('jump-oldest').onclick=()=>jumpHistory('oldest');$('jump-latest').onclick=()=>jumpHistory('latest');
-$('history-retry').onclick=()=>{historyRetry=false;void loadResults(!$('results').childElementCount)};
+$('history-retry').onclick=()=>{historyRetry=false;void loadResults(!resultCursor&&!$('results').childElementCount)};
 function historyEdge(){const list=$('results');return historyDirection==='latest'?list.scrollTop<=historyThreshold:list.scrollHeight-list.clientHeight-list.scrollTop<=historyThreshold}
 $('results').addEventListener('scroll',()=>{if(isHistory()&&resultCursor&&!resultBusy&&!historyRetry&&Date.now()>=historyScrollAfter&&historyEdge())void loadResults()},{passive:true});
 $('results').addEventListener('wheel',e=>{if(isHistory()&&resultCursor&&!resultBusy&&!historyRetry&&Date.now()>=historyScrollAfter&&historyEdge()&&((historyDirection==='latest'&&e.deltaY<0)||(historyDirection==='oldest'&&e.deltaY>0)))void loadResults()},{passive:true});
@@ -179,15 +190,15 @@ async function loadResults(reset=false){
   if(history&&direction==='latest'){for(const item of [...items].reverse())fragment.append(render(item));list.prepend(fragment)}
   else{for(const item of items)fragment.append(render(item));list.append(fragment)}
   resultCursor=data.nextCursor||null;
-  historyRetry=false;show('history-retry',false);show('more-results',!history&&!!resultCursor);show('virtual-file-more',fileView&&!transcriptView&&!!resultCursor);
+  historyRetry=false;show('history-retry',false);text('history-retry','Retry loading messages');if(history&&calendarDay&&(!fileView||transcriptView)&&!list.childElementCount&&resultCursor){text('history-retry','Continue checking this day');show('history-retry')}show('more-results',!history&&!!resultCursor);show('virtual-file-more',fileView&&!transcriptView&&!!resultCursor);
   if(history){
    historyScrollAfter=Date.now()+200;
    const added=reset?Math.max(0,list.scrollHeight-list.clientHeight):Math.max(0,list.scrollHeight-previousHeight);historyThreshold=Math.max(180,Math.min(list.clientHeight*4,added*0.5));
    if(reset)list.scrollTop=direction==='latest'?list.scrollHeight:0;
    else if(direction==='latest')list.scrollTop=previousTop+Math.max(0,list.scrollHeight-previousHeight);
   }
-  notice(fileView&&!transcriptView?(!list.childElementCount?(resultCursor?'No matching files in this page. Browse earlier messages to continue.':'No matching files on this day.'):(resultCursor?'Browse earlier messages for more files.':'End of folder.')):!list.childElementCount?(calendarDay?'No messages on this day.':'No matching cloud content.'):history?(resultCursor?(direction==='latest'?'Scroll up for earlier messages.':'Scroll down for newer messages.'):(calendarDay?'Beginning of selected day.':direction==='latest'?'Beginning of conversation.':'End of conversation.')):'');
- }catch(e){if(generation===viewEpoch){notice(e.message,true);if(history){historyRetry=true;show('history-retry');show('more-results',false)}}}
+  notice(fileView&&!transcriptView?(!list.childElementCount?(resultCursor?'No matching files in this page. Browse earlier messages to continue.':'No matching files on this day.'):(resultCursor?'Browse earlier messages for more files.':'End of folder.')):!list.childElementCount?(calendarDay?(resultCursor?'Checking this day; more history remains.':'No messages on this day.'):'No matching cloud content.'):history?(resultCursor?(direction==='latest'?'Scroll up for earlier messages.':'Scroll down for newer messages.'):(calendarDay?'Beginning of selected day.':direction==='latest'?'Beginning of conversation.':'End of conversation.')):'');
+ }catch(e){if(generation===viewEpoch){notice(e.message,true);if(history){historyRetry=true;text('history-retry','Retry loading messages');show('history-retry');show('more-results',false)}}}
  finally{if(generation===viewEpoch){resultBusy=false;$('virtual-file-more').disabled=false;$('more-results').disabled=false;$('jump-oldest').disabled=false;$('jump-latest').disabled=false;scheduleImages()}}
 }
 function drawVirtualFile(msg){const m=msg.media,details=el('details','virtual-file-entry');details.setAttribute('role','listitem');const summary=el('summary','virtual-file-summary');summary.append(el('span','virtual-file-icon',m.sticker?'🧩':m.kind==='photo'?'🖼️':m.kind==='video'?'🎞️':'🎙️'),el('span','virtual-file-name',m.name||m.kind||'Attachment'),el('small','',dateLabel(msg.date)));details.append(summary);
