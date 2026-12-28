@@ -28,12 +28,12 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
  const outputPage=(uid,route,items,next)=>({items,nextCursor:next!=null?cap(uid,'cursor:'+route,next):null});
  function dialogView(uid,d){return {id:cap(uid,'dialog',d),title:d.title,kind:d.kind,unread:d.unread,preview:d.preview,date:d.date}}
  function messageView(uid,m,d){const id=cap(uid,'message',{dialog:d,id:m.ref});let media;
-  if(m.media){const {ref,...fields}=m.media;media={...fields};if(!media.protected){media.downloadUrl='/api/media/'+id+'?download=1';if(['photo','audio','voice','video'].includes(media.kind))media.previewUrl='/api/media/'+id}}
+  if(m.media){const {ref,...fields}=m.media;media={...fields};if(!media.protected){media.downloadUrl='/api/media/'+id+'?download=1';if(['photo','audio','voice','video'].includes(media.kind))media.previewUrl='/api/media/'+id+(media.kind==='photo'?'?preview=1':'')}}
   return {id,text:m.text,date:m.date,sender:m.sender,outgoing:m.outgoing,...(media?{media}:{})};
  }
  async function withAccount(uid,fn){if(!telegram.configured)throw safeError(503,'Telegram developer configuration is pending');const account=store.get(uid);if(!account)throw safeError(409,'Connect Telegram first');if(busy.has(uid))throw safeError(429,'Another Telegram request is active');busy.add(uid);try{return await telegram.withClient(account.session,fn)}catch(e){if(e.expired){store.delete(uid);invalidate(uid)}throw e}finally{busy.delete(uid)}}
  const server=httpServer(async(req,res)=>{
-  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");if(!allowHttpForTests)res.setHeader('Strict-Transport-Security','max-age=31536000');
+  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");if(!allowHttpForTests)res.setHeader('Strict-Transport-Security','max-age=31536000');
   try{
    if(stopping)throw safeError(503,'Server restarting');
    const url=new URL(req.url,origin),path=url.pathname,method=req.method;if(url.origin!==origin)throw safeError(400,'Invalid target');
@@ -100,10 +100,10 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    const mm=path.match(/^\/api\/media\/([\w-]{43})$/);
    if(mm){const {dialog,id}=lookup(uid,mm[1],'message');
     return await withAccount(uid,async c=>{
-      const media=await telegram.media(c,dialog,id);
+      const inline=url.searchParams.get('preview')==='1';const media=await telegram.media(c,dialog,id,{inline});
       if(!media||media.protected)throw safeError(404,'Unavailable or protected media');
       const size=media.size||media.bytes?.length;
-      if(!Number.isSafeInteger(size)||size<1||size>4*1024**3)throw safeError(413,'Media size limit');
+      if(!Number.isSafeInteger(size)||size<1||size>4*1024**3||(inline&&size>12*1024*1024))throw safeError(413,'Media size limit');
       let start=0,end=size-1,partial=false;
       const range=req.headers.range;
       if(range){const m=/^bytes=(\d*)-(\d*)$/.exec(range);if(!m||(!m[1]&&!m[2])){res.writeHead(416,{'Content-Range':'bytes */'+size});return res.end()}

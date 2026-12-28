@@ -69,7 +69,7 @@ export class TelegramAdapter{
   return {items:selected.map(d=>this.dialog(d)),next:ds.length>limit&&last?{date:last.date,id:last.message.id,peer:last.inputEntity}:null}
  }
  message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
-  if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':'document'}
+  if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':/^image\/(jpeg|png|webp|gif)$/i.test(doc.mimeType||'')?'photo':'document'}
   return {ref:m.id,text:text(m.message),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,ref:m.id}:undefined}
  }
  async messages(c,d,{offset=0,limit=30,q='',reverse=false}){const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{})};if(q)opts.search=q;const ms=await c.getMessages(d.ref,opts);const items=ms.slice(0,limit).map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}}
@@ -91,9 +91,20 @@ export class TelegramAdapter{
   // cursor: the UI can ask for the next page rather than scanning unboundedly.
   return {items,next:last&&r.messages.length>=limit&&r.nextRate!=null?last:null}
  }
- async media(c,d,id){
+ async media(c,d,id,{inline=false}={}){
   const fresh=await c.getEntity(d.ref); const m=(await c.getMessages(d.ref,{ids:[id]}))[0];if(!m)return null;
   const x=this.message(m,{...d,protected:!!fresh.noforwards});if(!x.media||x.media.protected)return null;
+  // Photos require Telegram's photo-aware downloader, not the generic file iterator.
+  // For inline viewing select a bounded thumbnail; full-size photos still require a click.
+  if(m.photo){
+    const sizes=(m.photo.sizes||[]).map(s=>({s,size:Number(s.size??s.sizes?.at(-1)??s.bytes?.length??0),area:Number(s.w||0)*Number(s.h||0)})).filter(x=>Number.isSafeInteger(x.size)&&x.size>0&&x.area>0&&x.s.type);
+    sizes.sort((a,b)=>b.area-a.area||b.size-a.size);
+    const max=inline?768*1024:12*1024*1024,chosen=inline?sizes.find(x=>x.size<=max):sizes[0];
+    if(!chosen||chosen.size>max)throw Object.assign(Error('Photo size unavailable or too large'),{status:413});
+    const bytes=await c.downloadMedia(m,{thumb:chosen.s});
+    if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>max)return null;
+    return {...x.media,name:'photo.jpg',mime:'image/jpeg',size:bytes.length,bytes};
+  }
   const info=utils.getFileInfo(m.media),size=Number(info.size);
   if(!Number.isSafeInteger(size)||size<1||size>4*1024**3)throw Object.assign(Error('Unsupported or oversized attachment'),{status:413});
   return {...x.media,size,stream:async function*(start,end){

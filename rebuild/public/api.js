@@ -15,7 +15,7 @@ export function createApi({fetcher=globalThis.fetch,csrf=()=>null,onExpired=()=>
   if(body!==undefined)headers['Content-Type']='application/json';
   const res=await fetcher(path,{method,headers,credentials:'same-origin',cache:'no-store',redirect:'error',signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
   if(res.status===401){onExpired();throw new Error('Session expired. Please sign in again.')}
-  if(!res.ok)throw new Error(res.status===429?'Please wait before trying again.':res.status===403?'Access denied or session expired.':res.status===503?'Service unavailable. Try again shortly.':'Request could not be completed.');
+  if(!res.ok)throw Object.assign(new Error(res.status===429?'Please wait before trying again.':res.status===403?'Access denied or session expired.':res.status===503?'Service unavailable. Try again shortly.':'Request could not be completed.'),{status:res.status});
   if(res.status===204)return {};
   return await res.json();
  }
