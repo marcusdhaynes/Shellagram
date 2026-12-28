@@ -29,7 +29,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   if(!await verifyPrivateService(serviceContext))reject();
   const x=await verifyOwner(context);
   if(!x||x.ownerOnly!==true||!uid(x.uid)||!tg(x.telegramId)||!opaque(x.binding)||x.authorizationFlow!==undefined&&!opaque(x.authorizationFlow)||expected&&(expected.uid!==x.uid||expected.telegramId!==x.telegramId||expected.binding!==x.binding||expected.authorizationFlow!==x.authorizationFlow))reject();
-  return {uid:x.uid,telegramId:x.telegramId,binding:x.binding,...(x.authorizationFlow?{authorizationFlow:x.authorizationFlow}:{})};
+  return {uid:x.uid,telegramId:x.telegramId,binding:x.binding,...(x.authorizationFlow?{authorizationFlow:x.authorizationFlow}:{}),...(x.deviceKind?{deviceKind:x.deviceKind}:{})};
  }
  const rowFor=u=>{const r=sql('SELECT payload FROM owner_connections WHERE uid=?').get(u);return r?open('owner:'+u,r.payload):null;};
  async function connected(x){
@@ -42,7 +42,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  async function revokePending(f,session){try{await telegram.disconnect(session);clearPending(f);}catch{pending(f,session,now());}}
  function view(f){return {state:f.phase,flowId:f.id,expiresAt:f.expires,...(f.phase==='qr'&&f.qrExpires>now()?{qrDataUrl:f.qr}:{}),...(f.phase==='password-required'?{message:'Additional official verification is required. This draft does not collect passwords.'}:{})};}
  async function start(input){
-  only(input,['context','serviceContext','consent','directOwnerConsent']);if(input.consent!==true)reject();const id=await auth(input.context,input.serviceContext);
+  only(input,['context','serviceContext','consent','directOwnerConsent']);if(input.consent!==true)reject();const id=await auth(input.context,input.serviceContext);if(id.deviceKind==='tablet')reject();
   const deferred=stageOnly&&opaque(id.authorizationFlow);
   if(stageOnly&&!deferred&&!(allowDirectOwnerStart&&input.directOwnerConsent===true)||!stageOnly&&id.authorizationFlow||deferred&&input.directOwnerConsent!==undefined)reject();
   if(await connected(id))return {state:'already-connected'};
@@ -146,6 +146,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  }
  async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow)reject();return {connected:await connected(x)};}
  const connectionBinding=(x,r)=>createHmac('sha256',key).update('owner-view-v1:'+x.uid+':'+r.telegramId+':'+r.session).digest('base64url');
+ async function privateGrantTag(input){const x=await privateOwner(input);const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))return null;return connectionBinding(x,r);}
  async function ownerReadBinding(input){
   only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);
   if(x.authorizationFlow)reject();const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))reject();
@@ -175,7 +176,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  // activate, or migrate a legacy Store row or shared passphrase.
  async function ownerRevoke(input){
   only(input,['context','serviceContext','consent']);if(input.consent!==true)reject();
-  const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow||revoking.has(x.uid))reject();
+  const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow||x.deviceKind==='tablet'||revoking.has(x.uid))reject();
   const raw=sql('SELECT payload FROM owner_connections WHERE uid=?').get(x.uid);if(!raw)return {revoked:false};
   const r=open('owner:'+x.uid,raw.payload);if(r.telegramId!==x.telegramId)reject();
   revoking.add(x.uid);
@@ -194,5 +195,5 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   }finally{revoking.delete(x.uid);}
  }
  async function close(){for(const r of activeReads.values())r.abort();activeReads.clear();for(const f of flows.values()){f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.passwordResolve=undefined;f.passwordReject=undefined;clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
- return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged}:{})});
+ return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged,privateGrantTag}:{})});
 }
