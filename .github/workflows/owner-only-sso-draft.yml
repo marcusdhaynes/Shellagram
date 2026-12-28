@@ -1,0 +1,27 @@
+name: Owner-only SSO consent draft qualification
+on:
+  push:
+    branches: [draft/owner-only-sso-consent]
+    paths:
+      - 'rebuild/drafts/**'
+      - 'rebuild/test/owner-only-telegram.test.mjs'
+      - '.github/workflows/owner-only-sso-draft.yml'
+permissions:
+  contents: read
+jobs:
+  local-synthetic:
+    if: github.ref == 'refs/heads/draft/owner-only-sso-consent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rebuild
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
