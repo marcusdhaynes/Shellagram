@@ -5,6 +5,8 @@ on:
     paths:
       - 'rebuild/drafts/**'
       - 'rebuild/test/owner-only-telegram.test.mjs'
+      - 'rebuild/test/owner-app-browser-fixture.mjs'
+      - 'rebuild/public/app.js'
       - '.github/workflows/owner-only-sso-draft.yml'
 permissions:
   contents: read
@@ -25,3 +27,20 @@ jobs:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
+  owner-ui-fixture:
+    if: github.ref == 'refs/heads/draft/owner-only-sso-consent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned test browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/owner-browser" --no-save --package-lock=false --no-audit --no-fund playwright@1.57.0
+          "$RUNNER_TEMP/owner-browser/node_modules/.bin/playwright" install chromium
+      - name: Install locked backend deps and run existing UI fixture
+        run: |
+          npm ci --prefix rebuild --ignore-scripts --no-audit --no-fund
+          export BROWSER_FIXTURE_MODULE="$RUNNER_TEMP/owner-browser/node_modules/playwright/index.mjs"
+          node rebuild/test/owner-app-browser-fixture.mjs
