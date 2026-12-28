@@ -28,12 +28,14 @@ export async function verifySupabaseSession({issuer,publishableKey,accessToken,f
  let telegramId;
  if(candidates.length===1){const x=candidates[0],d=x.identity_data;
    const numeric=v=>typeof v==='string'&&/^[1-9]\d{0,19}$/.test(v)?v:Number.isSafeInteger(v)&&v>0?String(v):null;
+   const subject=x.id??x.provider_id;
+   const subjectConflict=(x.id!=null&&x.provider_id!=null&&x.id!==x.provider_id)||(x.user_id!=null&&x.user_id!==user.id);
    const direct=numeric(d?.id),nested=x.provider==='custom:telegram'?numeric(d?.custom_claims?.id):null;
-   const conflict=(d?.id!=null&&!direct)||(x.provider==='custom:telegram'&&d?.custom_claims?.id!=null&&!nested)||(direct&&nested&&direct!==nested);
+   const conflict=subjectConflict||(d?.id!=null&&!direct)||(x.provider==='custom:telegram'&&d?.custom_claims?.id!=null&&!nested)||(direct&&nested&&direct!==nested);
    const explicitId=nested||direct;
    // Read only broker-verified identity_data, never mutable user_metadata or sub.
    if(d&&typeof d==='object'&&explicitId&&!conflict&&
-      (x.provider==='telegram'||typeof d.sub==='string'&&d.sub&&String(x.provider_id)===d.sub&&(!nested||d.iss==='https://oauth.telegram.org')))telegramId=explicitId;
+      (x.provider==='telegram'||typeof d.sub==='string'&&d.sub&&typeof subject==='string'&&subject===d.sub&&(!nested||d.iss==='https://oauth.telegram.org')))telegramId=explicitId;
  }
  return Object.freeze({subject:user.id,providerSessionId:payload.session_id,providerExpiresAt:payload.exp*1000,...(telegramId?{telegramId}:{})});
 }
