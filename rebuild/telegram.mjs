@@ -72,7 +72,18 @@ export class TelegramAdapter{
   if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':/^image\/(jpeg|png|webp|gif)$/i.test(doc.mimeType||'')?'photo':'document'}
   return {ref:m.id,text:text(m.message),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,ref:m.id}:undefined}
  }
- async messages(c,d,{offset=0,limit=30,q='',reverse=false}){const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{})};if(q)opts.search=q;const ms=await c.getMessages(d.ref,opts);const items=ms.slice(0,limit).map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}}
+ async messages(c,d,{offset=0,limit=30,q='',reverse=false,dayStart,dayEnd}){const isDay=dayStart!==undefined&&dayEnd!==undefined;
+  const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{}),...(isDay&&!offset?{offsetDate:dayEnd}:{})};
+  if(q)opts.search=q;const ms=await c.getMessages(d.ref,opts);
+  const raw=ms.slice(0,limit);
+  if(isDay){
+    const within=raw.filter(m=>Number(m.date)>=dayStart&&Number(m.date)<dayEnd);
+    const crossedStart=raw.some(m=>Number(m.date)<dayStart),more=ms.length>limit&&!crossedStart&&Number(ms[limit]?.date)>=dayStart;
+    // Only selected-day records are sent; the cursor remains opaque and day-scoped.
+    return {items:within.map(m=>this.message(m,d)),next:more?raw.at(-1)?.id:null}
+  }
+  const items=raw.map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}
+ }
  async search(c,{q,offset=0,limit=30,kind}){
   const filtros={photo:Api.InputMessagesFilterPhotos,video:Api.InputMessagesFilterVideo,audio:Api.InputMessagesFilterMusic,voice:Api.InputMessagesFilterVoice,document:Api.InputMessagesFilterDocument,all:Api.InputMessagesFilterEmpty};
   const filter=new (filtros[kind]||Api.InputMessagesFilterEmpty)();

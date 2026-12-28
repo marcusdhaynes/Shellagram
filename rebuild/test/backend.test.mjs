@@ -232,3 +232,19 @@ test('oldest history is paginated within the same authorized chat and direction'
  const latest=await f.request(path,a);assert.equal(latest.data.items[0].text,'latest');assert.equal(calls.at(-1).reverse,false);
  }finally{await f.close();store.close()}
 });
+
+test('calendar request is a single bounded day and cursor cannot cross day or account',async()=>{
+ const store=new Store(':memory:',randomBytes(32)),adapter=mock(),calls=[];
+ adapter.messages=async(c,d,opts)=>{calls.push(opts);return {items:[{ref:10,text:'day fixture'}],next:10}};
+ const f=await fixture(store,adapter);try{
+ const a=await f.sign('alice'),b=await f.sign('bob');store.set('alice',{session:'SYNTHETIC-SECRET-SESSION',account:{id:'100',name:'Alice'}});
+ const ds=await f.request('/api/dialogs',a),path='/api/dialogs/'+ds.data.items[0].id+'/messages',day='?dayStart=1700000000&dayEnd=1700086400';
+ assert.equal((await f.request(path+day,b)).status,404);
+ assert.equal((await f.request(path+'?dayStart=1700000000&dayEnd=1800000000',a)).status,400);
+ const one=await f.request(path+day,a);assert.equal(one.status,200);assert.equal(calls.at(-1).dayStart,1700000000);assert.equal(calls.at(-1).dayEnd,1700086400);
+ const cursor=encodeURIComponent(one.data.nextCursor);
+ assert.equal((await f.request(path+'?dayStart=1700086400&dayEnd=1700172800&cursor='+cursor,a)).status,404);
+ assert.equal((await f.request(path+'?cursor='+cursor,a)).status,404);
+ assert.equal((await f.request(path+day+'&cursor='+cursor,a)).status,200);
+ }finally{await f.close();store.close()}
+});
