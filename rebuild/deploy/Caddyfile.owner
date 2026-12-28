@@ -1,0 +1,7 @@
+{$SHELLAGRAM_HOST} {
+    reverse_proxy shellagram-owner:3000
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        -Server
+    }
+}

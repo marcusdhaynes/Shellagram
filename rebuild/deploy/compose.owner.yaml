@@ -1,0 +1,37 @@
+# Owner-authorized runtime; separate persistent volume, no public application port.
+name: shellagram-owner-release
+services:
+  owner:
+    container_name: shellagram-owner-release-candidate
+    build:
+      context: ..
+      dockerfile: Dockerfile.owner
+    image: shellagram-owner-release:${OWNER_RELEASE_TAG:?Set verified source release tag}
+    restart: unless-stopped
+    env_file:
+      - ${OWNER_ENV_FILE:?Set scoped deployment env file path}
+    networks:
+      gateway:
+        aliases: [shellagram-owner]
+    volumes:
+      - owner_data:/data
+    expose: ["3000"]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 700m
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  gateway:
+    external: true
+    name: shellagram-v2_default
+volumes:
+  owner_data:
+    external: true
+    name: shellagram-owner-release-data
