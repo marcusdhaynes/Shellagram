@@ -205,10 +205,10 @@ test('one private key derives a code at ordinary explicit Telegram authorization
  assert.equal((await f.request('/api/access/phone/master',{...a,method:'POST',data:{key:key.toString('hex'),consent:false}})).status,400);
  const configured=await f.request('/api/access/phone/master',{...a,method:'POST',data:{key:key.toString('hex'),consent:true}});assert.equal(configured.status,200);assert.equal(configured.data.configured,true);assert.ok(!JSON.stringify(configured.data).includes(key.toString('hex')));
  const me=await f.request('/api/me',a);assert.ok(me.data.phoneMasterEnabled);assert.ok(!JSON.stringify(me.data).includes(key.toString('hex')));
- const tabletA=await unlock(derive('15550100001'));assert.equal(tabletA.id,'alice');
+ const displayedA=await f.request('/api/access/phone/passphrase',a);assert.equal(displayedA.data.passphrase,derive('15550100001'));assert.equal((await f.request('/api/access/phone/master',{...a,method:'POST',data:{key:randomBytes(32).toString('hex'),consent:true}})).status,409);const tabletA=await unlock(derive('15550100001'));assert.equal(tabletA.id,'alice');assert.equal((await f.request('/api/access/phone/passphrase',tabletA)).status,403);
  assert.equal((await f.request('/api/access/phone/master/revoke',{...tabletA,method:'POST'})).status,403);
- await connect(b,true);const tabletB=await unlock(derive('15550100002'));assert.equal(tabletB.id,'bob');assert.equal((await f.request('/api/dialogs',tabletB)).data.items[0].title,'SYNTHETIC-B');
- fresh='SYNTHETIC-C';await connect(c,false);assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:derive('15550100003')}})).status,401);
+ await connect(b,true);assert.equal((await f.request('/api/access/phone/passphrase',b)).data.passphrase,derive('15550100002'));const tabletB=await unlock(derive('15550100002'));assert.equal(tabletB.id,'bob');assert.equal((await f.request('/api/dialogs',tabletB)).data.items[0].title,'SYNTHETIC-B');
+ fresh='SYNTHETIC-C';await connect(c,false);assert.equal((await f.request('/api/access/phone/passphrase',c)).status,403);assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:derive('15550100003')}})).status,401);
  assert.equal((await f.request('/api/access/phone/master/revoke',{...a,method:'POST'})).status,200);
  assert.equal((await f.request('/api/dialogs',tabletB)).status,401);assert.equal((await f.request('/api/access/unlock',{method:'POST',data:{code:derive('15550100001')}})).status,401);
  assert.equal((await f.request('/api/me',b)).data.telegram.connected,true);

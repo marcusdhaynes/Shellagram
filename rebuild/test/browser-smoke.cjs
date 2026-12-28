@@ -20,6 +20,7 @@ const assert=require('node:assert/strict');
  if(u.pathname==='/api/dialogs')return json({items:[{id:'1',title:'Saved Messages',kind:'saved',preview:'hello'},{id:'2',title:'<img src=x onerror=alert(1)>',kind:'group'}]});
  if(u.pathname.includes('/messages')||u.pathname==='/api/files'||u.pathname==='/api/search')return json({items:[{id:'1',text:'Synthetic message',sender:'Person',date:1700000000,media:{kind:'document',name:'Private attachment',protected:true,downloadUrl:'/api/forbidden'}},{id:'2',text:'<script>alert(1)</script>',media:{kind:'document',name:'File A',downloadUrl:'/api/media/a'}}]});
  if(u.pathname==='/api/access/phone/master')return json({ok:true,configured:true});
+ if(u.pathname==='/api/access/phone/passphrase')return json({passphrase:'FixturePhrase123'});
  if(u.pathname==='/api/access/create')return json({code:'FixturePhrase123'});
  if(u.pathname==='/api/access/invite')return json({code:'FixtureEnrollment1234567'});
  if(u.pathname==='/api/telegram/disconnect'){connected=false;deleted=true;return json({ok:true})}
@@ -52,7 +53,7 @@ const assert=require('node:assert/strict');
  await tabletContext.close();
  const adminContext=await browser.newContext();await adminContext.addCookies([{name:'admin-fixture',value:'1',url:'http://127.0.0.1:'+server.address().port}]);const adminPage=await adminContext.newPage();await adminPage.goto('http://127.0.0.1:'+server.address().port);
  await adminPage.getByRole('button',{name:'Account',exact:true}).click();assert.equal(await adminPage.locator('#tablet-management').isVisible(),false);
- await adminPage.locator('#master-key').fill('ab'.repeat(32));await adminPage.getByRole('button',{name:'Save private key',exact:true}).click();await adminPage.getByText('Private key saved. Current account is ready for tablet access.').waitFor();assert.equal(await adminPage.locator('#master-key').inputValue(),'');await adminContext.close();console.log('PASS owner phone approval interface.');
+ await adminPage.locator('#master-key').fill('ab'.repeat(32));await adminPage.getByRole('button',{name:'Save and lock private key',exact:true}).click();await adminPage.getByText('Private key saved and locked.').waitFor();await adminPage.locator('#account-passphrase').getByText('FixturePhrase123',{exact:true}).waitFor();assert.equal(await adminPage.locator('#master-key').inputValue(),'');assert.equal(await adminPage.locator('#phone-master').isVisible(),false);await adminContext.close();console.log('PASS owner phone approval interface.');
  console.log('PASS clean tablet private access, wrong code rejected, no account management controls.');
  console.log('PASS synthetic Chromium desktop/mobile: consent, QR, 2FA, chats, files, search, protected media, safe rendering and disconnect.');
  }finally{await browser?.close();server.close()}
