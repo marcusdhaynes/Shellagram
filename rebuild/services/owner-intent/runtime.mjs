@@ -18,7 +18,7 @@ if(!Object.keys(clients).length)throw Error('No registered originating app callb
 const identity=openOwnerIdentity({filename:resolve(data,'owner-identity.sqlite'),key:key('OWNER_IDENTITY_KEY'),issuer,publishableKey,maxAgeMs:43200000,cacheMs:2000});
 const telegram=new TelegramAdapter({apiId:Number(required('TELEGRAM_API_ID')),apiHash:required('TELEGRAM_API_HASH')});
 let authority,service;
-const deviceAccess=openDeviceAccess({filename:resolve(data,'owner-device-access.sqlite'),key:createHmac('sha256',key('OWNER_BROWSER_KEY')).update('shellagram-device-access-v1').digest(),grantTag:owner=>service.privateGrantTag({owner,serviceContext:privateContext})});
+const deviceAccess=openDeviceAccess({filename:resolve(data,'owner-device-access.sqlite'),key:createHmac('sha256',key('OWNER_BROWSER_KEY')).update('shellagram-device-access-v1').digest(),grantTag:owner=>service.privateGrantTag({owner,serviceContext:privateContext}),grantProfile:owner=>service.privatePassphraseProfile({owner,serviceContext:privateContext})});
 service=openOwnerOnlyTelegram({filename:resolve(data,'owner-connections.sqlite'),key:key('OWNER_CONNECTION_KEY'),telegram,stageOnly:true,allowDirectOwnerStart:true,allowOfficialTwoStep:true,
  verifyPrivateService:v=>v===privateContext,verifyOwner:async v=>authority.verifyPendingOwner(v)||await deviceAccess.verifyOwner(v)||identity.verifyOwner(v)});
 authority=openOwnerIntentAuthority({filename:resolve(data,'owner-intents.sqlite'),publicJwk:JSON.parse(required('OWNER_INTENT_EDGE_PUBLIC_JWK')),issuer:project,clients,privateContext,

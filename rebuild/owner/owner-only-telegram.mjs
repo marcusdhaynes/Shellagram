@@ -147,6 +147,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow)reject();return {connected:await connected(x)};}
  const connectionBinding=(x,r)=>createHmac('sha256',key).update('owner-view-v1:'+x.uid+':'+r.telegramId+':'+r.session).digest('base64url');
  async function privateGrantTag(input){const x=await privateOwner(input);const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))return null;return connectionBinding(x,r);}
+ async function privatePassphraseProfile(input){const x=await privateOwner(input),r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))reject();const self=await telegram.withClient(r.session,v=>telegram.verifiedSelf(v));if(String(self?.id)!==x.telegramId||typeof self.phone!=='string'||! /^[1-9][0-9]{6,14}$/.test(self.phone)||rowFor(x.uid)?.session!==r.session||revoking.has(x.uid))reject();return {tag:connectionBinding(x,r),digits:self.phone};}
  async function ownerReadBinding(input){
   only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);
   if(x.authorizationFlow)reject();const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))reject();
@@ -195,5 +196,5 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   }finally{revoking.delete(x.uid);}
  }
  async function close(){for(const r of activeReads.values())r.abort();activeReads.clear();for(const f of flows.values()){f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.passwordResolve=undefined;f.passwordReject=undefined;clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
- return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged,privateGrantTag}:{})});
+ return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged,privateGrantTag,privatePassphraseProfile}:{})});
 }

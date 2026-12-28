@@ -16,7 +16,7 @@ const rand=()=>randomBytes(32).toString('base64url'),key=()=>randomBytes(32),sle
 async function fixture(deviceEnabled=false){
  let clock=Date.now(),authority,service,seen=[],issued=new Map(),accepted=new Map(),finishQR,logoutCount=0,approved=0;
  const kp=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);const privateJwk=await crypto.subtle.exportKey('jwk',kp.privateKey),publicJwk=await crypto.subtle.exportKey('jwk',kp.publicKey);const privateContext=Symbol('private'),directViewer=rand(),wrongViewer=rand();
- const deviceAccess=deviceEnabled?openDeviceAccess({filename:':memory:',key:randomBytes(32),grantTag:owner=>service.privateGrantTag({owner,serviceContext:privateContext}),now:()=>clock}):null;
+ const deviceAccess=deviceEnabled?openDeviceAccess({filename:':memory:',key:randomBytes(32),grantTag:owner=>service.privateGrantTag({owner,serviceContext:privateContext}),grantProfile:owner=>service.privatePassphraseProfile({owner,serviceContext:privateContext}),now:()=>clock}):null;
  const viewer={uid,telegramId:'111',binding:rand(),ownerOnly:true},wrong={uid:other,telegramId:'222',binding:rand(),ownerOnly:true};
  const now=()=>clock;
  function mint(account=uid,session=sid,explicitId=account===uid?'111':'222',fresh=0,extraIdentityData={},extraIdentity={}){
@@ -25,7 +25,7 @@ async function fixture(deviceEnabled=false){
   issued.set(token,{id:account,role:'authenticated',is_anonymous:false,identities:[{provider:'custom:telegram',id:'provider-sub',user_id:account,identity_data:{sub:'provider-sub',iss:'https://oauth.telegram.org',...(explicitId?{custom_claims:{id:explicitId}}:{}),...extraIdentityData},...extraIdentity}]});return token;
  }
  const fakeTelegram={configured:true,authorize:async({onQR})=>{approved++;await onQR('data:image/png;base64,AA==',clock+60000,'fixture-pending');return new Promise(r=>finishQR=r);},
- withClient:async(s,f)=>{const a=accepted.get(s);if(!a?.live)throw Object.assign(Error('expired'),{expired:true});return f(a);},verifiedSelf:async c=>({id:c.id}),
+ withClient:async(s,f)=>{const a=accepted.get(s);if(!a?.live)throw Object.assign(Error('expired'),{expired:true});return f(a);},verifiedSelf:async c=>({id:c.id,phone:c.id==='111'?'15551230001':'15551230002'}),
  disconnect:async s=>{const a=accepted.get(s);if(!a||!a.live)throw Object.assign(Error('expired'),{expired:true});a.live=false;logoutCount++;},cleanupPending:async s=>{const a=accepted.get(s);if(a?.live){a.live=false;logoutCount++;}}};
  service=openOwnerOnlyTelegram({filename:':memory:',key:key(),telegram:fakeTelegram,verifyPrivateService:x=>x===privateContext,verifyOwner:async x=>x===directViewer?viewer:x===wrongViewer?wrong:authority.verifyPendingOwner(x)||await deviceAccess?.verifyOwner(x),stageOnly:true,now});
  authority=openOwnerIntentAuthority({filename:':memory:',publicJwk,issuer:project,clients,privateContext,now,checkExisting:o=>service.checkExistingForIntent({owner:o,serviceContext:privateContext}),activateStaged:v=>service.finalizeStaged({...v,serviceContext:privateContext}),...(deviceEnabled?{activateBrowser:v=>deviceAccess.activate(v.owner,v.flow)}:{}),revokeStaged:v=>service.revokeStaged({...v,serviceContext:privateContext})});
