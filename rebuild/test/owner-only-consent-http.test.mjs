@@ -7,7 +7,7 @@ test('private signed owner consent HTTP, explicit approval, replay denial, resta
  const telegram={configured:true,authorize:async({onQR})=>{approved++;onQR('data:image/png;base64,c3ludGhldGlj',Date.now()+10000);return new Promise(r=>finish=r);},withClient:async(s,fn)=>fn({}),verifiedSelf:async()=>({id:'111'}),disconnect:async()=>{},cleanupPending:async()=>{}};
  const opts={filename:join(dir,'assertions.sqlite'),ownerStoreFilename:join(dir,'owner.sqlite'),key:randomBytes(32),telegram,issuer,verificationKey:publicKey,keyId:'fixture',authenticateService:async req=>req.headers.authorization==='Bearer '+secret,verifyLiveOwner:async x=>x.uid===uid&&x.telegramId==='111'&&[binding,tablet].includes(x.binding)};
  service=openPrivateOwnerConsentHttp(opts);t.after(async()=>{await new Promise(r=>server.close(r));await service.close();await rm(dir,{recursive:true,force:true});});
- async function sign(op,extra={}){const at=Math.floor(Date.now()/1000);return new SignJWT({sid:binding,telegram_id:'111',op,...(op==='start'?{approved:true}:{}),...extra}).setProtectedHeader({alg:'ES256',kid:'fixture',typ:'somniel-owner-consent+jwt'}).setIssuer(issuer).setAudience(audience).setSubject(uid).setIssuedAt(at).setExpirationTime(at+60).setJti(rand()).sign(privateKey);}
+ async function sign(op,extra={}){const at=Math.floor(Date.now()/1000);return new SignJWT({sid:binding,telegram_id:'111',op,...(['start','ownerRevoke'].includes(op)?{approved:true}:{}),...extra}).setProtectedHeader({alg:'ES256',kid:'fixture',typ:'somniel-owner-consent+jwt'}).setIssuer(issuer).setAudience(audience).setSubject(uid).setIssuedAt(at).setExpirationTime(at+60).setJti(rand()).sign(privateKey);}
  async function call(path,assertion,flowId,authenticated=true){return fetch(origin+'/private/owner-consent/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(authenticated?{Authorization:'Bearer '+secret}:{})},body:JSON.stringify({assertion,...(flowId?{flowId}:{})})});}
  assert.equal((await call('start',await sign('start'),undefined,false)).status,403);
  assert.equal((await call('start',await sign('start',{approved:false}))).status,403);assert.equal((await call('start',await sign('start',{telegram_id:'222'}))).status,403);assert.equal(approved,0);
@@ -18,4 +18,10 @@ test('private signed owner consent HTTP, explicit approval, replay denial, resta
  const tabletStatus=await call('owner-status',await sign('ownerStatus',{sid:tablet}));assert.deepEqual(await tabletStatus.json(),{connected:true});assert.equal(approved,1);
  assert.equal((await call('owner-status',await sign('ownerStatus',{telegram_id:'222'}))).status,403);
  assert.equal((await call('owner-status',await sign('ownerStatus',{phoneDerivedConsent:true}))).status,403);
+ assert.equal((await call('owner-revoke',await sign('ownerRevoke',{approved:false}))).status,403);
+ assert.equal((await call('owner-revoke',await sign('ownerRevoke',{telegram_id:'222'}))).status,403);
+ const revoke=await sign('ownerRevoke',{sid:tablet});
+ const revokeResult=await call('owner-revoke',revoke);assert.deepEqual(await revokeResult.json(),{revoked:true});
+ assert.equal((await call('owner-revoke',revoke)).status,403);
+ assert.deepEqual(await (await call('owner-status',await sign('ownerStatus'))).json(),{connected:false});
 });

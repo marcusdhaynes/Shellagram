@@ -9,7 +9,7 @@ const reject=()=>{throw Error('Request rejected');};
 const opaque=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{43}$/.test(x);
 const uid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
 const tg=x=>typeof x==='string'&&/^\d{1,24}$/.test(x);
-const routeOps=new Map([['/private/owner-consent/start','start'],['/private/owner-consent/status','status'],['/private/owner-consent/cancel','cancel'],['/private/owner-consent/owner-status','ownerStatus']]);
+const routeOps=new Map([['/private/owner-consent/start','start'],['/private/owner-consent/status','status'],['/private/owner-consent/cancel','cancel'],['/private/owner-consent/owner-status','ownerStatus'],['/private/owner-consent/owner-revoke','ownerRevoke']]);
 const response=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body));};
 async function read(req){if(req.headers['content-type']?.split(';')[0]!=='application/json')reject();let n=0;const chunks=[];for await(const c of req){n+=c.length;if(n>8192)reject();chunks.push(c);}return JSON.parse(Buffer.concat(chunks).toString());}
 export function openPrivateOwnerConsentHttp({filename,ownerStoreFilename,key,telegram,issuer,verificationKey,keyId,audience='shellagram-owner-consent',authenticateService,verifyLiveOwner,now=Date.now}){
@@ -26,7 +26,7 @@ export function openPrivateOwnerConsentHttp({filename,ownerStoreFilename,key,tel
    const v=await read(req);if(!v||typeof v!=='object'||Object.keys(v).some(k=>!['assertion','flowId'].includes(k))||typeof v.assertion!=='string'||v.assertion.length>4096)reject();
    const {payload:p,protectedHeader:h}=await jwtVerify(v.assertion,verificationKey,{issuer,audience,algorithms:['ES256'],typ:'somniel-owner-consent+jwt',requiredClaims:['sub','sid','telegram_id','op','jti','iat','exp'],maxTokenAge:'60s',currentDate:new Date(now())});
    if(h.kid!==keyId||p.aud!==audience||p.op!==op||!uid(p.sub)||!tg(p.telegram_id)||!opaque(p.sid)||!opaque(p.jti)||p.exp-p.iat!==60||Object.keys(p).some(k=>!['iss','aud','sub','sid','telegram_id','op','jti','iat','exp','approved','flow_id'].includes(k)))reject();
-   if(op==='start'?(p.approved!==true||v.flowId!==undefined||p.flow_id!==undefined):p.approved!==undefined)reject();
+   if(['start','ownerRevoke'].includes(op)?(p.approved!==true||v.flowId!==undefined||p.flow_id!==undefined):p.approved!==undefined)reject();
    if(['status','cancel'].includes(op)?(!opaque(v.flowId)||p.flow_id!==v.flowId):v.flowId!==undefined||p.flow_id!==undefined)reject();
    const identity=Object.freeze({uid:p.sub,telegramId:p.telegram_id,binding:p.sid,ownerOnly:true});
    if(!await verifyLiveOwner(identity))reject();
@@ -34,7 +34,7 @@ export function openPrivateOwnerConsentHttp({filename,ownerStoreFilename,key,tel
    if(sql('SELECT count(*) n FROM consumed_owner_assertions').get().n>=1000)reject();
    if(!sql('INSERT OR IGNORE INTO consumed_owner_assertions VALUES(?,?) RETURNING jti').get(p.jti,p.exp*1000))reject();
    const context=Object.freeze({identity});trusted.add(context);
-   const input={context,serviceContext:serviceAuthority,...(op==='start'?{consent:true}:['status','cancel'].includes(op)?{flowId:v.flowId}:{})};
+   const input={context,serviceContext:serviceAuthority,...(['start','ownerRevoke'].includes(op)?{consent:true}:['status','cancel'].includes(op)?{flowId:v.flowId}:{})};
    return response(res,200,await adapter[op](input));
   }catch{return response(res,403,{error:'Owner consent request rejected'});}
  }

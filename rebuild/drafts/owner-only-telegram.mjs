@@ -21,7 +21,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  db.exec(`PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF;
  CREATE TABLE IF NOT EXISTS owner_connections(uid TEXT PRIMARY KEY,payload TEXT NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS owner_pending(id TEXT PRIMARY KEY,payload TEXT NOT NULL,cleanup_at INTEGER NOT NULL) STRICT;`);
- const sql=q=>db.prepare(q),flows=new Map(),handles=new Map();
+ const sql=q=>db.prepare(q),flows=new Map(),handles=new Map(),revoking=new Set();
  if(verifyAppOwner!==null&&(!allowOwnerAppFixture||typeof verifyAppOwner!=='function'))reject();
  const seal=(aad,obj)=>{const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv);c.setAAD(Buffer.from(aad));const b=Buffer.concat([c.update(JSON.stringify(obj)),c.final()]);return Buffer.concat([iv,c.getAuthTag(),b]).toString('base64url');};
  const open=(aad,payload)=>{const b=Buffer.from(payload,'base64url'),d=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));d.setAAD(Buffer.from(aad));d.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]).toString());};
@@ -89,6 +89,27 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   }
  }
  async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);return {connected:await connected(x)};}
+ // Private, explicit owner disconnect. This does not inspect, create,
+ // activate, or migrate a legacy Store row or shared passphrase.
+ async function ownerRevoke(input){
+  only(input,['context','serviceContext','consent']);if(input.consent!==true)reject();
+  const x=await auth(input.context,input.serviceContext);if(revoking.has(x.uid))reject();
+  const raw=sql('SELECT payload FROM owner_connections WHERE uid=?').get(x.uid);if(!raw)return {revoked:false};
+  const r=open('owner:'+x.uid,raw.payload);if(r.telegramId!==x.telegramId)reject();
+  revoking.add(x.uid);
+  try{
+   let expired=false;
+   try{
+    const self=await telegram.withClient(r.session,c=>telegram.verifiedSelf(c));
+    if(String(self?.id)!==x.telegramId)reject();
+   }catch(e){if(e?.expired===true)expired=true;else throw e;}
+   await auth(input.context,input.serviceContext,x);
+   if(!expired){try{await telegram.disconnect(r.session);}catch(e){if(e?.expired!==true)throw e;}}
+   // CAS deletion only after the remote revocation or known expiration.
+   if(sql('DELETE FROM owner_connections WHERE uid=? AND payload=?').run(x.uid,raw.payload).changes!==1)reject();
+   for(const [k,h] of handles)if(h.uid===x.uid)handles.delete(k);return {revoked:true};
+  }finally{revoking.delete(x.uid);}
+ }
  async function appAuth(context){
   if(!allowOwnerAppFixture||typeof verifyAppOwner!=='function')reject();const x=await verifyAppOwner(context);
   if(!x||x.ownerOnly!==true||!uid(x.uid)||!tg(x.telegramId)||!opaque(x.binding))reject();
@@ -116,5 +137,5 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  async function appRevoke(context){const {x,r}=await appRow(context);await telegram.disconnect(r.session);sql('DELETE FROM owner_connections WHERE uid=?').run(x.uid);for(const [k,h] of handles)if(h.uid===x.uid)handles.delete(k);return {ok:true};}
 
  async function close(){for(const f of flows.values()){f.controller.abort();clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
- return Object.freeze({start,status,cancel,ownerStatus,cleanupExpired,close,...(allowOwnerAppFixture?{appStatus,appDialogs,appMessages,appRevoke}:{})});
+ return Object.freeze({start,status,cancel,ownerStatus,ownerRevoke,cleanupExpired,close,...(allowOwnerAppFixture?{appStatus,appDialogs,appMessages,appRevoke}:{})});
 }
