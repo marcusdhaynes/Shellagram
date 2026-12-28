@@ -67,13 +67,16 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
  async function connected(s){try{const v=await ownerService.ownerStatus({context:s.context,serviceContext:privateServiceContext});return v?.connected===true&&Object.keys(v).length===1;}catch{return false;}}
  const formName='__Host-shellagram-tablet-csrf',attempts=new Map();
  function tabletForm(res,message='',status=200){
-  const csrf=random(),prev=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[...(Array.isArray(prev)?prev:prev?[prev]:[]),formName+'='+csrf+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600']);
+  const csrf=random(),prev=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[...(Array.isArray(prev)?prev:prev?[prev]:[]),formName+'='+csrf+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600']);
   res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
   return res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shellagram · Private tablet access</title><style>body{font:16px system-ui;background:#111a2d;color:#e6edf7;max-width:28rem;margin:12vh auto;padding:1.5rem}input,button{box-sizing:border-box;width:100%;padding:.85rem;margin:.55rem 0;font:inherit;border-radius:8px}button{background:#6dd2bd;color:#10231e;border:0}a{color:#8ad2ff}</style><h1>Shellagram</h1><p>Enter the phone number of the logged-in device as the passphrase.</p><form method="post" action="/tablet/unlock"><input type="hidden" name="csrf" value="'+csrf+'"><label for="passphrase">Private passphrase</label><input id="passphrase" name="passphrase" type="password" minlength="7" maxlength="24" inputmode="tel" autocomplete="current-password" required autofocus><button>Enter Shellagram</button></form><p role="alert">'+message+'</p><p><a href="/auth/login">Use Somniel Login instead</a></p></html>');
  }
  async function unlockTablet(req,res){
   const ip=req.socket.remoteAddress||'unknown',at=now();for(const [k,v]of attempts)if(v.until<=at)attempts.delete(k);let a=attempts.get(ip);if(!a){if(attempts.size>=2048)deny();attempts.set(ip,a={count:0,until:at+60000});}if(++a.count>12)return tabletForm(res,'Too many attempts. Try again shortly.',429);
-  try{if(req.headers.origin!==origin||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')deny();
+  // Some browsers/webviews omit Origin (or send "null") on same-site form
+  // POSTs. The double-submit CSRF cookie+field below is the proof of intent;
+  // a present, mismatched Origin is still rejected.
+  try{if((req.headers.origin&&req.headers.origin!=='null'&&req.headers.origin!==origin)||req.headers['content-type']?.split(';')[0]!=='application/x-www-form-urlencoded')deny();
    const values=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(formName+'='));if(values.length!==1)deny();let n=0,parts=[];for await(const chunk of req){n+=chunk.length;if(n>512)deny();parts.push(chunk);}const data=new URLSearchParams(Buffer.concat(parts).toString());if([...data.keys()].sort().join(',')!=='csrf,passphrase'||!equal(data.get('csrf'),values[0].slice(formName.length+1)))deny();
    const token=await deviceAccess.unlock(data.get('passphrase'));deviceAccess.forget(deviceAccess.cookie(req));deviceAccess.setCookie(res,token);return redirect(res,'/');
   }catch{return tabletForm(res,'Passphrase not accepted. Enter the phone number of the logged-in device.',403);}
@@ -82,6 +85,12 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
   try{
    const url=new URL(req.url,origin),path=url.pathname;rate(req);if(url.origin!==origin||req.headers.host!==u.host||url.username||url.password||url.hash)deny();
    if(deviceAccess&&!url.search&&path==='/tablet/unlock'&&req.method==='POST')return await unlockTablet(req,res);
+   if(deviceAccess&&!url.search&&path==='/api/access/unlock'&&req.method==='POST'){ // in-app welcome form unlocks against the same device grant
+    if(req.headers.origin!==origin||req.headers['content-type']?.split(';')[0]!=='application/json')deny();
+    let n=0,parts=[];for await(const chunk of req){n+=chunk.length;if(n>512)deny();parts.push(chunk);}
+    const data=JSON.parse(Buffer.concat(parts).toString());if(!data||Object.keys(data).join(',')!=='code')deny();
+    const token=await deviceAccess.unlock(data.code);deviceAccess.forget(deviceAccess.cookie(req));deviceAccess.setCookie(res,token);return json(res,200,{ok:true});
+   }
    if(deviceAccess&&!url.search&&path==='/tablet'&&req.method==='GET'){if(await authenticated(req,res))return redirect(res,'/');return tabletForm(res);}
    if(deviceAccess&&!url.search&&path==='/api/device/passphrase'&&req.method==='GET'){const s=await authenticated(req,res);if(s?.kind!=='laptop')return json(res,403,{error:'Laptop owner access required'});const digits=await deviceAccess.passphrase(s.context);return json(res,200,{phone:digits,passphrase:digits});}
    if(path==='/auth/login'||path==='/api/login'){

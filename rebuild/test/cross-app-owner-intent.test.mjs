@@ -132,7 +132,12 @@ test('real cross-app approved laptop retrieves private account passphrase; blank
  const formCookie=entry.headers['set-cookie'][0].split(';')[0],formCsrf=entry.body.match(/name="csrf" value="([A-Za-z0-9_-]{43})"/)[1];
  const unlock={method:'POST',origin:'https://owner.example.invalid',headers:{Cookie:formCookie,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:formCsrf,passphrase:code.json().passphrase}).toString()};
  assert.equal((await f.httpCall('/tablet/unlock',{...unlock,origin:clients.one.origin})).status,403);
- const tablet=await f.httpCall('/tablet/unlock',unlock);assert.equal(tablet.status,303);const tabletCookie=tablet.headers['set-cookie'].find(v=>v.startsWith('__Host-shellagram-device=')).split(';')[0];
+ // Browsers/webviews that omit Origin on the form POST still unlock: the
+ // double-submit CSRF cookie+field is the proof of intent.
+ assert.equal((await f.httpCall('/tablet/unlock',{method:'POST',headers:{Cookie:formCookie,'Content-Type':'application/x-www-form-urlencoded'},body:unlock.body})).status,303);
+ const tablet=await f.httpCall('/tablet/unlock',unlock);assert.equal(tablet.status,303);
+ // In-app welcome form JSON unlock hits the same device grant.
+ assert.equal((await f.httpCall('/api/access/unlock',{method:'POST',origin:'https://owner.example.invalid',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code.json().passphrase})})).status,200);const tabletCookie=tablet.headers['set-cookie'].find(v=>v.startsWith('__Host-shellagram-device=')).split(';')[0];
  const status=await f.httpCall('/api/me',{headers:{Cookie:tabletCookie}});assert.equal(status.json().telegram.connected,true);assert.equal(status.json().tabletAccess,true);assert.equal(status.json().devicePassphrase,false);
  assert.equal((await f.httpCall('/api/device/passphrase',{headers:{Cookie:tabletCookie}})).status,403);
  assert.equal((await f.httpCall('/api/telegram/disconnect',{method:'POST',origin:'https://owner.example.invalid',headers:{Cookie:tabletCookie,'Content-Type':'application/json','X-CSRF-Token':status.json().csrf},body:'{}'})).status,403);
