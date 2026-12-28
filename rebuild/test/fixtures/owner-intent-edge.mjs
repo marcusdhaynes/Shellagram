@@ -30,8 +30,14 @@ export async function buildOwnerIntentEdge({project,publishableKey,clients,owner
   if(user.role!=='authenticated'||user.is_anonymous===true||!UUID.test(user.id)||c.sub!==user.id||c.iss!==p.origin+'/auth/v1'||c.aud!=='authenticated'||c.role!=='authenticated'||!UUID.test(c.session_id)||!Number.isSafeInteger(c.iat)||!Number.isSafeInteger(c.exp)||c.iat>t+5||t-c.iat>180||c.exp<=t)deny();
   const identities=(Array.isArray(user.identities)?user.identities:[]).filter(x=>x?.provider===TELEG||x?.provider==='telegram');
   if(identities.length!==1)deny();
-  const i=identities[0],d=i.identity_data,id=numeric(d?.id);
-  if(!id||i.provider===TELEG&&(typeof d.sub!=='string'||!d.sub||d.sub!==String(i.provider_id)))deny();
+  const i=identities[0],d=i.identity_data;
+  // Supabase's opt-in custom_claims_allowlist preserves the verified OIDC
+  // profile ID in identity_data.custom_claims. Never use user_metadata or sub
+  // as a messaging ID; Telegram's OIDC subject is a separate identifier.
+  const direct=numeric(d?.id),nested=i.provider===TELEG?numeric(d?.custom_claims?.id):null;
+  if((d?.id!=null&&!direct)||(i.provider===TELEG&&d?.custom_claims?.id!=null&&!nested)||(direct&&nested&&direct!==nested))deny();
+  const id=nested||direct;
+  if(!id||i.provider===TELEG&&(typeof d.sub!=='string'||!d.sub||d.sub!==String(i.provider_id)||nested&&d.iss!=='https://oauth.telegram.org'))deny();
   return {uid:user.id.toLowerCase(),telegramId:id,sessionBinding:await digest('owner-session-v1:'+c.session_id),proofBinding:await digest('owner-proof-v1:'+token)};
  }
  return async req=>{
