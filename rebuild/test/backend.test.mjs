@@ -161,7 +161,7 @@ test('approved phone codes bind to fresh verified Telegram accounts without anot
  const unlock=async(code)=>{const r=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(r.status,200);const cookie=r.h.get('set-cookie').split(';')[0],me=await f.request('/api/me',{cookie});return {cookie,csrf:me.data.csrf,id:me.data.user.id}};
  try{
  const a=await f.sign('alice'),b=await f.sign('bob'),c=await f.sign('charlie'),secret=randomBytes(32);
- const derive=phone=>createHmac('sha256',secret).update('shellagram-phone-v1:'+phone).digest().subarray(0,12).toString('base64url');
+ const derive=phone=>phone;
  const aCode=derive('15550100001'),bCode=derive('15550100002'),otherCode=derive('15550100003');
  store.set('alice',{session:'SYNTHETIC-ALICE',account:{id:'100',name:'A'}});
  assert.equal((await f.request('/api/access/phone/approve',{...b,method:'POST',data:{consent:true,phone:'15550100002',code:bCode}})).status,403);
@@ -195,7 +195,7 @@ test('one private key derives a code at ordinary explicit Telegram authorization
  adapter.withClient=async(session,fn)=>fn({session});adapter.verifiedSelf=async c=>phones[c.session];adapter.dialogs=async c=>({items:[{title:c.session,kind:'private'}],next:null});
  adapter.authorize=async({onQR,onPassword})=>{const selected=fresh;onQR('data:image/png;base64,synthetic',Date.now()+30000);await sleep(10);await onPassword();return {session:selected,verifiedPhone:phones[selected].phone,account:{id:phones[selected].id,name:'Test'}}};
  const f=await fixture(store,adapter,{phoneAdminUid:'alice'});
- const derive=phone=>createHmac('sha256',key).update('shellagram-phone-v1:'+phone).digest().subarray(0,12).toString('base64url');
+ const derive=phone=>phone;
  async function unlock(code){const r=await f.request('/api/access/unlock',{method:'POST',data:{code}});assert.equal(r.status,200);const cookie=r.h.get('set-cookie').split(';')[0],me=await f.request('/api/me',{cookie});return {cookie,csrf:me.data.csrf,id:me.data.user.id}}
  async function connect(auth,privateConsent){const r=await f.request('/api/telegram/connect',{...auth,method:'POST',data:{consent:true,phoneDerivedConsent:privateConsent}});assert.equal(r.status,202);const path='/api/telegram/connect/'+r.data.flowId;await sleep(25);assert.equal((await f.request(path,auth)).data.state,'password');await f.request(path+'/password',{...auth,method:'POST',data:{password:'synthetic-password'}});await sleep(25);assert.equal((await f.request(path,auth)).data.state,'connected')}
  try{

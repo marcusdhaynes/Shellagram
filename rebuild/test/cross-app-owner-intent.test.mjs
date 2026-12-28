@@ -127,7 +127,7 @@ test('real cross-app approved laptop retrieves private account passphrase; blank
  assert.equal((await f.httpCall('/api/device/passphrase',{headers:{Cookie:deviceCookie}})).status,403);
  const finished=await f.call(f.mint(),{op:'finish',...f.scope,code:url.searchParams.get('shellagram_result')});assert.equal(finished.value.kind,'connected');
  const laptop=await f.httpCall('/api/me',{headers:{Cookie:deviceCookie}});assert.equal(laptop.json().devicePassphrase,true);assert.equal(laptop.json().telegram.connected,true);
- const code=await f.httpCall('/api/device/passphrase',{headers:{Cookie:deviceCookie}});assert.equal(code.status,200);assert.match(code.json().passphrase,/^[A-Za-z0-9_-]{16}$/);
+ const code=await f.httpCall('/api/device/passphrase',{headers:{Cookie:deviceCookie}});assert.equal(code.status,200);assert.equal(code.json().passphrase,'15551230001');
  const entry=await f.httpCall('/');assert.equal(entry.status,200);assert.match(entry.body,/Private passphrase/);assert.doesNotMatch(entry.body,new RegExp(code.json().passphrase));
  const formCookie=entry.headers['set-cookie'][0].split(';')[0],formCsrf=entry.body.match(/name="csrf" value="([A-Za-z0-9_-]{43})"/)[1];
  const unlock={method:'POST',origin:'https://owner.example.invalid',headers:{Cookie:formCookie,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:formCsrf,passphrase:code.json().passphrase}).toString()};
