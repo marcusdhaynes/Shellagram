@@ -68,9 +68,9 @@ export class TelegramAdapter{
   const ds=await c.getDialogs(opts);const selected=ds.slice(0,limit),last=selected.at(-1);
   return {items:selected.map(d=>this.dialog(d)),next:ds.length>limit&&last?{date:last.date,id:last.message.id,peer:last.inputEntity}:null}
  }
- message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
+ message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const sticker=!!doc?.attributes?.some(a=>a.className==='DocumentAttributeSticker'||a.className==='DocumentAttributeCustomEmoji');const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
   if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':/^image\/(jpeg|png|webp|gif)$/i.test(doc.mimeType||'')?'photo':'document'}
-  return {ref:m.id,text:text(m.message),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,ref:m.id}:undefined}
+  return {ref:m.id,text:text(m.message),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,sticker,ref:m.id}:undefined}
  }
  async messages(c,d,{offset=0,limit=30,q='',reverse=false,dayStart,dayEnd}){const isDay=dayStart!==undefined&&dayEnd!==undefined;
   const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{}),...(isDay&&!offset?{offsetDate:dayEnd}:{})};

@@ -41,3 +41,5 @@ test('calendar bounds use only first and last date; monthly scan cap and cancell
  calls=[];const partial=await adapter.calendarMonth(c,{ref:'fixture'},{edges});assert.equal(calls.length,4);assert.deepEqual(partial.days,[31,30,29,28]);assert.equal(partial.next,edges[27]);
  const controller=new AbortController();controller.abort();calls=[];const cancelled=await adapter.calendarMonth(c,{ref:'fixture'},{edges,signal:controller.signal});assert.equal(calls.length,0);assert.deepEqual(cancelled,{days:[],next:null});
 });
+
+test('static and video sticker documents carry sticker metadata, ordinary images remain pictures',()=>{const adapter=new TelegramAdapter({apiId:1,apiHash:'a'.repeat(32)});assert.equal(adapter.message({id:1,document:{mimeType:'image/webp',attributes:[{className:'DocumentAttributeSticker'}]}},{ref:'x'}).media.sticker,true);assert.equal(adapter.message({id:2,document:{mimeType:'video/webm',attributes:[{className:'DocumentAttributeSticker'}]}},{ref:'x'}).media.sticker,true);assert.equal(adapter.message({id:3,document:{mimeType:'image/png',attributes:[]}},{ref:'x'}).media.sticker,false)});
