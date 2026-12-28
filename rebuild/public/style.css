@@ -10,3 +10,21 @@ main{flex:1}.workspace{display:grid;grid-template-columns:minmax(250px,360px) mi
 .calendar-day-bar,.calendar-month-nav{display:flex;align-items:center;gap:8px;flex-shrink:0;margin:4px 0 12px}.calendar-day-bar strong,.calendar-month-nav strong{flex:1;text-align:center}.calendar-day-bar button,.calendar-month-nav button{padding:6px 10px;min-height:38px}.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:12px 0}.calendar-weekday{text-align:center;color:var(--muted);font-size:.72rem}.calendar-cell{padding:4px;min-width:0;min-height:39px;font-size:.9rem}.calendar-cell[aria-pressed=true]{background:var(--accent);color:#102f34}.calendar-cell[aria-current=date]{border:1px solid var(--accent)}.calendar-cell:disabled{opacity:.28}.calendar-date-form{flex-wrap:wrap}@media(max-width:680px){.history-view .history-jump{flex-wrap:wrap;justify-content:flex-end}.calendar-day-bar{font-size:.85rem}.calendar-day-bar button{padding:5px 7px}.calendar-grid{gap:3px}.calendar-cell{min-height:36px}}
 
 #calendar-panel{min-height:0;overflow:auto;flex:1;padding:8px 4px;max-width:920px;width:100%;margin:0 auto}.calendar-panel-title{display:flex;justify-content:space-between;align-items:center;gap:12px}.calendar-panel-title h2{margin:0}.calendar-grid{gap:clamp(4px,1vw,10px)}.calendar-cell{min-height:clamp(42px,8vh,86px);font-size:clamp(.9rem,2vw,1.2rem)}.calendar-cell.has-messages{background:var(--accentdark);border-color:var(--accent);color:var(--accent);font-weight:800}.calendar-cell.has-messages[aria-pressed=true]{background:var(--accent);color:#102f34}.calendar-legend{display:flex;gap:8px;align-items:center;font-size:.85rem}.calendar-legend span{display:inline-block;width:15px;height:15px;border-radius:4px;border:1px solid var(--accent);background:var(--accentdark)}.calendar-cell:disabled{opacity:.2}.calendar-month-nav{margin:14px 0}.calendar-panel-title button{flex-shrink:0}@media(max-width:680px){.calendar-cell{min-height:42px}.calendar-panel-title h2{font-size:1.04rem}}
+
+/* Calendar should fit the current conversation viewport, including six-week months. */
+#calendar-panel:not([hidden]){display:flex;flex-direction:column;gap:6px;min-height:0;overflow:hidden;padding:3px 4px 5px}
+#calendar-panel>.calendar-panel-title,#calendar-panel>.calendar-month-nav,#calendar-panel>p,#calendar-panel>form{flex:0 0 auto;margin:0}
+#calendar-panel .calendar-panel-title h2{line-height:1.25}
+#calendar-panel>p{font-size:clamp(.75rem,1.7vh,.9rem);line-height:1.3}
+#calendar-panel .calendar-panel-title button,#calendar-panel .calendar-month-nav button,#calendar-panel #calendar-date-form button{min-height:32px;padding:4px 10px}
+#calendar-panel .calendar-grid{flex:1 1 0;min-height:0;max-height:370px;margin:0;grid-template-rows:auto;grid-auto-rows:minmax(0,1fr);gap:clamp(3px,.7vh,8px)}
+#calendar-panel .calendar-cell{min-height:0;height:auto;padding:1px 3px;line-height:1.1;font-size:clamp(.8rem,2vh,1.05rem)}
+#calendar-panel .calendar-weekday{line-height:1.2;font-size:.72rem}
+#calendar-panel #calendar-date-form{gap:6px}
+#calendar-panel #calendar-date-input{padding:5px 8px;min-height:32px}
+#calendar-panel .calendar-legend{gap:6px}
+#calendar-panel .calendar-legend span{width:12px;height:12px}
+.content:has(#calendar-panel:not([hidden])) #notice{display:none}
+.content:has(#calendar-panel:not([hidden])) .content-header{margin-bottom:6px;padding:10px 0 7px}
+@media(max-height:620px){#calendar-panel:not([hidden]){gap:4px}#calendar-panel .calendar-grid{gap:3px}#calendar-panel>.calendar-panel-title h2{font-size:1.03rem}#calendar-panel .calendar-panel-title button,#calendar-panel .calendar-month-nav button,#calendar-panel #calendar-date-form button,#calendar-panel #calendar-date-input{min-height:28px;padding:3px 8px;font-size:.8rem}body:has(#calendar-panel:not([hidden]))>footer{padding:4px;font-size:.7rem}}
+@media(max-height:470px){body:has(#calendar-panel:not([hidden]))>.masthead{padding-block:4px}body:has(#calendar-panel:not([hidden]))>footer{display:none}.content:has(#calendar-panel:not([hidden])) .content-header{padding:3px 0;margin-bottom:3px}#calendar-panel:not([hidden]){gap:2px}#calendar-panel>.calendar-panel-title h2{font-size:.9rem}#calendar-panel>p{font-size:.7rem}#calendar-panel .calendar-cell{font-size:.76rem}}
