@@ -180,20 +180,27 @@ test('official two-step verification is bound to the authenticated QR flow and n
 test('actual production viewer browser: separately authenticated tablet, same owner, no legacy controls, revocation', {skip:process.env.OWNER_VIEW_BROWSER!=='1'},async t=>{
  const {chromium}=await import('playwright');const f=await fixture({viewer:true});t.after(()=>f.close());await f.qualify();
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
+ const trace=[];
  async function contextFor(cookies){
   const context=await browser.newContext({viewport:{width:820,height:1180}});
   if(cookies.length)await context.addCookies(cookies.map(c=>{const i=c.indexOf('=');return{name:c.slice(0,i),value:c.slice(i+1),url:origin,secure:true,httpOnly:true};}));
   await context.route('**/*',async route=>{
    const req=route.request(),u=new URL(req.url());if(u.origin!==origin){await route.abort();return;}
    const headers=await req.allHeaders();headers.host=host;delete headers['content-length'];delete headers['accept-encoding'];
-   const r=await fetch('http://127.0.0.1:'+f.port+u.pathname+u.search,{method:req.method(),headers,body:req.postDataBuffer()||undefined,redirect:'manual'});
-   await route.fulfill({status:r.status,headers:Object.fromEntries(r.headers.entries()),body:Buffer.from(await r.arrayBuffer())});
+   // HTTPS interception is a synthetic transport. Preserve the exact browser
+   // cookie jar and Host when proxying to the local HTTP fixture.
+   const jar=await context.cookies(origin);if(jar.length)headers.cookie=jar.map(x=>x.name+'='+x.value).join('; ');else delete headers.cookie;
+   const body=req.postDataBuffer();if(body)headers['content-length']=String(body.length);
+   const r=await new Promise((resolve,reject)=>{const q=request({hostname:'127.0.0.1',port:f.port,path:u.pathname+u.search,method:req.method(),headers},res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks)}));});q.on('error',reject);q.end(body||undefined);});
+   const responseHeaders=Object.fromEntries(Object.entries(r.headers).filter(([k])=>!['transfer-encoding','connection'].includes(k)).map(([k,v])=>[k,Array.isArray(v)?v.join(', '):String(v)]));
+   trace.push({path:u.pathname,status:r.status,hasCookie:!!headers.cookie});
+   await route.fulfill({status:r.status,headers:responseHeaders,body:r.body});
   });
   return context;
  }
  const laptop=await f.login(),tablet=await f.login(),ctx=await contextFor(tablet.cookies),page=await ctx.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin);
- await page.getByRole('button',{name:/Authorized fixture chat/}).click();await page.getByRole('button',{name:'Chat view',exact:true}).click();await page.getByText('Authorized fixture message',{exact:true}).waitFor();
+ try{await page.getByRole('button',{name:/Authorized fixture chat/}).click({timeout:10000});}catch(e){throw Error(JSON.stringify({trace,errors,title:await page.title(),body:(await page.locator('body').innerText()).slice(0,400)}),{cause:e});}await page.getByRole('button',{name:'Chat view',exact:true}).click();await page.getByText('Authorized fixture message',{exact:true}).waitFor();
  await page.locator('#settings').click();for(const id of ['tablet-management','phone-passphrase-section','phone-management','tablet-unlock'])assert.equal(await page.locator('#'+id).isVisible(),false);
  assert.deepEqual(errors,[]);
  const anonymous=await contextFor([]);const otherPage=await anonymous.newPage();await otherPage.goto(origin);assert.equal(await otherPage.getByText('Authorized fixture message',{exact:true}).count(),0);
