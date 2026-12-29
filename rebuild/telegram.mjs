@@ -5,14 +5,21 @@ import sessions from 'teleproto/sessions';
 import QRCode from 'qrcode';
 import bigInt from 'big-integer';
 import {Raw} from 'teleproto/events';
+import {createHash} from 'node:crypto';
 const {TelegramClient,Api,utils}=tg,{StringSession}=sessions;
 const text=v=>String(v??'');
 const date=v=>v?new Date(Number(v)*1000).toISOString():null;
 const silent={log(){},info(){},debug(){},warn(){},error(){},setLevel(){},canSend(){return false}};
 const errCode=e=>String(e?.errorMessage||'');
 const revoked=e=>['AUTH_KEY_UNREGISTERED','SESSION_REVOKED','SESSION_EXPIRED','USER_DEACTIVATED','USER_DEACTIVATED_BAN','AUTH_KEY_DUPLICATED'].includes(errCode(e));
+
+const photoSizes=photo=>(photo?.sizes||[]).map(s=>({s,size:Number(s.size??s.sizes?.at(-1)??s.bytes?.length??0),w:Number(s.w||0),h:Number(s.h||0)})).filter(x=>x.s.type);
+const photoSize=photo=>Math.max(0,...photoSizes(photo).map(x=>x.size));
+const photoDims=photo=>{const best=photoSizes(photo).filter(x=>x.w>0&&x.h>0).sort((a,b)=>b.w*b.h-a.w*a.h)[0];return best?{width:best.w,height:best.h}:{}};
+const mediaKey=(photo,doc)=>photo?.id!=null?'photo:'+String(photo.id):doc?.id!=null?'doc:'+String(doc.id):undefined;
+export const peerKey=ref=>{if(!ref||typeof ref!=='object')return String(ref);for(const k of ['userId','chatId','channelId'])if(ref[k]!=null)return k+':'+String(ref[k]);return ref.className||'peer'};
 export class TelegramAdapter{
- constructor({apiId,apiHash}){this.configured=Number.isSafeInteger(apiId)&&apiId>0&&/^[a-f0-9]{32}$/i.test(apiHash||'');this.apiId=apiId;this.apiHash=apiHash}
+ constructor({apiId,apiHash}){this.configured=Number.isSafeInteger(apiId)&&apiId>0&&/^[a-f0-9]{32}$/i.test(apiHash||'');this.apiId=apiId;this.apiHash=apiHash;this.pool=new Map()}
  client(session=''){if(!this.configured)throw Error('Telegram developer credentials absent');return new TelegramClient(new StringSession(session),this.apiId,this.apiHash,{connectionRetries:2,requestRetries:1,autoReconnect:true,deviceModel:'Shellagram Server',systemVersion:'Node.js',appVersion:'1.0',baseLogger:silent})}
  async authorize({signal,onQR,onPassword,onPendingSession=()=>{}}){
   const client=this.client();let authorized=false,latestExpiry=Date.now()+30000,wake=()=>{};
@@ -54,10 +61,30 @@ export class TelegramAdapter{
     await client.disconnect().catch(()=>{})
   }
  }
- async withClient(session,callback){const client=this.client(session);try{await client.connect();await client.invoke(new Api.updates.GetState());return await callback(client)}catch(e){if(revoked(e))throw Object.assign(Error('Telegram authorization expired'),{status:409,expired:true});throw e}finally{await client.disconnect().catch(()=>{})}}
+ // One warm MTProto client per authorized session, reused across reads.
+ // Connecting + GetState per photo was the dominant media latency. The pool
+ // holds no session material beyond the in-memory client itself, evicts on
+ // revocation/disconnect, and disconnects after 10 idle minutes.
+ evictClient(session){const key=createHash('sha256').update(String(session)).digest('hex');const e=this.pool.get(key);if(e){this.pool.delete(key);clearTimeout(e.timer);e.client.disconnect().catch(()=>{})}}
+ async withClient(session,callback){
+  if(!session){const client=this.client(session);try{await client.connect();await client.invoke(new Api.updates.GetState());return await callback(client)}catch(e){if(revoked(e))throw Object.assign(Error('Telegram authorization expired'),{status:409,expired:true});throw e}finally{await client.disconnect().catch(()=>{})}}
+  const key=createHash('sha256').update(session).digest('hex');
+  let e=this.pool.get(key);
+  if(!e){const client=this.client(session);e={client,refs:0,timer:null,ready:null};this.pool.set(key,e);
+   e.ready=(async()=>{await client.connect();await client.invoke(new Api.updates.GetState())})();}
+  e.refs++;clearTimeout(e.timer);
+  try{await e.ready;return await callback(e.client)}
+  catch(err){
+   if(revoked(err)){this.evictClient(session);throw Object.assign(Error('Telegram authorization expired'),{status:409,expired:true})}
+   // A broken transport must not poison the pool: drop it so the next
+   // request reconnects cleanly instead of reusing a dead client.
+   if(/TIMEOUT|CONNECTION|NETWORK|ECONN|socket|disconnect/i.test(String(err?.message||err?.errorMessage||'')))this.evictClient(session);
+   throw err;
+  }finally{e.refs--;if(e.refs<=0&&this.pool.get(key)===e){e.timer=setTimeout(()=>this.evictClient(session),600000);e.timer.unref?.()}}
+ }
  async verifiedSelf(c){const u=await c.getMe();return {id:text(u?.id),phone:typeof u?.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(u.phone)?u.phone:null,name:[u?.firstName,u?.lastName].filter(x=>typeof x==='string'&&x).join(' ')||'Telegram account',username:typeof u?.username==='string'&&u.username?u.username:null}}
  async cleanupPending(session){const c=this.client(session);try{await c.connect();await c.invoke(new Api.updates.GetState());await c.invoke(new Api.auth.LogOut({}))}catch(e){if(!revoked(e)&&errCode(e)!=='AUTH_KEY_UNREGISTERED')throw e}finally{await c.disconnect().catch(()=>{})}}
- async disconnect(session){return this.withClient(session,c=>c.invoke(new Api.auth.LogOut({})))}
+ async disconnect(session){try{return await this.withClient(session,c=>c.invoke(new Api.auth.LogOut({})))}finally{this.evictClient(session)}}
  dialog(d){
   const e=d.entity;
   // InputPeer objects are retained only in server-side opaque handles.
@@ -84,7 +111,7 @@ export class TelegramAdapter{
  }
  message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const sticker=!!doc?.attributes?.some(a=>a.className==='DocumentAttributeSticker'||a.className==='DocumentAttributeCustomEmoji');const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
   if(photo)kind='photo';else if(media?.poll)kind='poll';else if(media?.geo||media?.venue)kind='location';else if(media?.phoneNumber||media?.firstName)kind='contact';else if(media?.game)kind='game';else if(media?.invoice)kind='invoice';else if(media?.webpage)kind='link';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':/^image\/(jpeg|png|webp|gif)$/i.test(doc.mimeType||'')?'photo':'document'}
-  return {ref:m.id,text:text(m.message)||(kind==='poll'?text(media.poll?.question?.text||media.poll?.question):kind==='location'?text(media.venue?.title||media.venue?.address):kind==='contact'?[media.firstName,media.lastName].filter(Boolean).join(' '):kind==='game'?text(media.game?.title):kind==='invoice'?text(media.title):kind==='link'?text(media.webpage?.title||media.webpage?.url):m.action?'Service message':''),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||kind,size:Number(doc?.size||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,sticker,ref:m.id}:undefined}
+  return {ref:m.id,text:text(m.message)||(kind==='poll'?text(media.poll?.question?.text||media.poll?.question):kind==='location'?text(media.venue?.title||media.venue?.address):kind==='contact'?[media.firstName,media.lastName].filter(Boolean).join(' '):kind==='game'?text(media.game?.title):kind==='invoice'?text(media.title):kind==='link'?text(media.webpage?.title||media.webpage?.url):m.action?'Service message':''),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||(photo?'photo.jpg':kind),size:Number(doc?.size||photoSize(photo)||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,sticker,ref:m.id,key:mediaKey(photo,doc),...photoDims(photo)}:undefined}
  }
  async messages(c,d,{offset=0,limit=30,q='',reverse=false,dayStart,dayEnd}){const isDay=dayStart!==undefined&&dayEnd!==undefined;
   const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{}),...(isDay&&!offset?{offsetDate:dayEnd}:{})};
@@ -137,21 +164,39 @@ export class TelegramAdapter{
   return {items,next:last&&r.messages.length>=limit&&r.nextRate!=null?last:null}
  }
  async media(c,d,id,{inline=false}={}){
-  const fresh=await c.getEntity(d.ref); const m=(await c.getMessages(d.ref,{ids:[id]}))[0];if(!m)return null;
+  const fresh=await c.getEntity(d.ref);const m=(await c.getMessages(d.ref,{ids:[id]}))[0];if(!m)return null;
   const x=this.message(m,{...d,protected:!!fresh.noforwards});if(!x.media||x.media.protected)return null;
   // Photos require Telegram's photo-aware downloader, not the generic file iterator.
   // For inline viewing select a bounded thumbnail; full-size photos still require a click.
   if(m.photo){
-    const sizes=(m.photo.sizes||[]).map(s=>({s,size:Number(s.size??s.sizes?.at(-1)??s.bytes?.length??0),area:Number(s.w||0)*Number(s.h||0)})).filter(x=>Number.isSafeInteger(x.size)&&x.size>0&&x.area>0&&x.s.type);
+    const sizes=photoSizes(m.photo).map(x=>({...x,area:x.w*x.h})).filter(x=>Number.isSafeInteger(x.size)&&x.size>0&&x.area>0);
     sizes.sort((a,b)=>b.area-a.area||b.size-a.size);
-    const max=inline?768*1024:12*1024*1024,chosen=inline?sizes.find(x=>x.size<=max):sizes[0];
-    if(!chosen||chosen.size>max)throw Object.assign(Error('Photo size unavailable or too large'),{status:413});
-    const bytes=await c.downloadMedia(m,{thumb:chosen.s});
-    if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>max)return null;
-    return {...x.media,name:'photo.jpg',mime:'image/jpeg',size:bytes.length,bytes};
+    const max=inline?768*1024:12*1024*1024;
+    // PhotoSizeProgressive renditions download as empty buffers through
+    // GramJS (verified live: every progressive thumb returned 0 bytes,
+    // which is why previews showed unavailable). Prefer plain PhotoSize
+    // renditions, and fall through candidates until one returns bytes.
+    const plain=sizes.filter(x=>x.s.className!=='PhotoSizeProgressive');
+    const pool=plain.length?plain:sizes;
+    let candidates;
+    if(inline){
+      const sharp=[...pool].reverse().find(x=>x.w>=640&&x.size<=max);
+      candidates=[sharp,...pool.filter(x=>x.size<=max)].filter(Boolean);
+    }else candidates=pool.filter(x=>x.size<=max);
+    candidates=[...new Map(candidates.map(x=>[x.s.type,x])).values()];
+    if(!candidates.length)throw Object.assign(Error('Photo size unavailable or too large'),{status:413});
+    for(const chosen of candidates){
+      const bytes=await c.downloadMedia(m,{thumb:chosen.s}).catch(()=>null);
+      if(Buffer.isBuffer(bytes)&&bytes.length&&bytes.length<=max)
+        return {...x.media,name:'photo.jpg',mime:'image/jpeg',size:bytes.length,width:chosen.w,height:chosen.h,bytes};
+    }
+    return null;
   }
   const info=utils.getFileInfo(m.media),size=Number(info.size);
   if(!Number.isSafeInteger(size)||size<1||size>4*1024**3)throw Object.assign(Error('Unsupported or oversized attachment'),{status:413});
+  // Image documents preview from memory so the server cache can hold them;
+  // streaming them per scroll was needlessly slow.
+  if(inline&&x.media.kind==='photo'&&size<=12*1024*1024){const bytes=await c.downloadMedia(m,{});if(Buffer.isBuffer(bytes)&&bytes.length&&bytes.length<=12*1024*1024)return {...x.media,size:bytes.length,bytes}}
   return {...x.media,size,stream:async function*(start,end){
     const chunkSize=256*1024;let remaining=end-start+1;
     const iter=c.iterDownload(m,{offset:bigInt(start),requestSize:chunkSize,limit:remaining,dcId:info.dcId});

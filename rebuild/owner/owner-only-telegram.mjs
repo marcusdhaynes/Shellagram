@@ -161,17 +161,17 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   only(input,['context','serviceContext','grantBinding']);
   if(!opaque(input.grantBinding)||typeof read!=='function'||typeof abort!=='function')reject();
   const x=await auth(input.context,input.serviceContext);
-  if(x.authorizationFlow)reject();if(revoking.has(x.uid)||activeReads.has(x.uid))throw Object.assign(Error('Another Telegram request is active'),{status:429});
+  if(x.authorizationFlow)reject();if(revoking.has(x.uid))reject();if((activeReads.get(x.uid)?.size||0)>=8)throw Object.assign(Error('Too many Telegram requests active'),{status:429});
   const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||connectionBinding(x,r)!==input.grantBinding)reject();
-  const active={abort};activeReads.set(x.uid,active);
+  const active={abort};if(!activeReads.has(x.uid))activeReads.set(x.uid,new Set());activeReads.get(x.uid).add(active);
   try{
    return await telegram.withClient(r.session,async c=>{
     if(String((await telegram.verifiedSelf(c))?.id)!==x.telegramId)reject();
     await auth(input.context,input.serviceContext,x);
-    if(revoking.has(x.uid)||activeReads.get(x.uid)!==active||rowFor(x.uid)?.session!==r.session)reject();
-    const result=await read(c);if(revoking.has(x.uid)||activeReads.get(x.uid)!==active||rowFor(x.uid)?.session!==r.session)reject();return result;
+    if(revoking.has(x.uid)||!activeReads.get(x.uid)?.has(active)||rowFor(x.uid)?.session!==r.session)reject();
+    const result=await read(c);if(revoking.has(x.uid)||!activeReads.get(x.uid)?.has(active)||rowFor(x.uid)?.session!==r.session)reject();return result;
    });
-  }finally{if(activeReads.get(x.uid)===active)activeReads.delete(x.uid);}
+  }finally{const set=activeReads.get(x.uid);if(set){set.delete(active);if(!set.size)activeReads.delete(x.uid)}}
  }
  // Private, explicit owner disconnect. This does not inspect, create,
  // activate, or migrate a legacy Store row or shared passphrase.
@@ -182,7 +182,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   const r=open('owner:'+x.uid,raw.payload);if(r.telegramId!==x.telegramId)reject();
   revoking.add(x.uid);
   try{
-   const active=activeReads.get(x.uid);if(active){active.abort();activeReads.delete(x.uid);}
+   const actives=activeReads.get(x.uid);if(actives){for(const a of actives)a.abort();activeReads.delete(x.uid);}
    let expired=false;
    try{
     const self=await telegram.withClient(r.session,c=>telegram.verifiedSelf(c));
@@ -195,6 +195,6 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
    for(const [k,h] of handles)if(h.uid===x.uid)handles.delete(k);return {revoked:true};
   }finally{revoking.delete(x.uid);}
  }
- async function close(){for(const r of activeReads.values())r.abort();activeReads.clear();for(const f of flows.values()){f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.passwordResolve=undefined;f.passwordReject=undefined;clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
+ async function close(){for(const set of activeReads.values())for(const r of set)r.abort();activeReads.clear();for(const f of flows.values()){f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.passwordResolve=undefined;f.passwordReject=undefined;clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
  return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged,privateGrantTag,privatePassphraseProfile}:{})});
 }

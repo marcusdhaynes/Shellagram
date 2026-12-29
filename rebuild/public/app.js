@@ -9,34 +9,53 @@ const monthCache=new Map();
 let ownerOnlyWorkspace=false;
 const api=createApi({csrf:()=>csrf,onExpired:()=>resetSession('Session expired. Please sign in again.')});
 const mutation=(path,method,body)=>api(path,{method,body});
-// A single viewport-driven preview request avoids competing with history pagination.
-const imageItems=new Map();let imageActive=null,imageTimer=null,imageBytes=0;
-const maxImageBytes=12*1024*1024,maxCachedImageBytes=24*1024*1024;
-const imageObserver=new IntersectionObserver(entries=>{for(const e of entries){const v=imageItems.get(e.target);if(!v)continue;v.visible=e.isIntersecting;if(!v.visible&&imageActive?.v===v)imageActive.controller.abort();}scheduleImages()},{root:null,rootMargin:'120px',threshold:0});
-function releaseImage(v){if(!v.objectUrl)return;v.img.removeAttribute('src');URL.revokeObjectURL(v.objectUrl);imageBytes-=v.bytes;v.objectUrl=null;v.bytes=0;}
-function clearImagePreviews(){clearTimeout(imageTimer);imageTimer=null;imageActive?.controller.abort();for(const v of imageItems.values()){imageObserver.unobserve(v.img);releaseImage(v)}imageItems.clear();}
-function scheduleImages(delay=0){if(imageTimer!==null)return;imageTimer=setTimeout(()=>{imageTimer=null;void loadVisibleImage()},delay)}
-async function loadVisibleImage(){
- if(imageActive||document.hidden)return;if(resultBusy||dialogBusy){scheduleImages(180);return}
- const now=Date.now(),visible=[...imageItems.values()].filter(v=>v.visible&&v.img.isConnected&&!v.objectUrl&&!v.failed);
- const v=visible.find(v=>v.next<=now);if(!v){if(visible.length)scheduleImages(Math.max(100,Math.min(...visible.map(x=>x.next-now))));return}
- const controller=new AbortController();imageActive={v,controller};
- try{
-  const response=await fetch(v.url,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
-  if(response.status===429||response.status===503){if(++v.attempts<=3)v.next=Date.now()+Math.min(4000,600*2**v.attempts);else v.failed=true;return}
-  if(!response.ok||!/^image\/(jpeg|png|webp|gif)(?:;|$)/i.test(response.headers.get('content-type')||'')){v.failed=true;return}
-  const length=Number(response.headers.get('content-length'));
-  if(!Number.isSafeInteger(length)||length<1||length>maxImageBytes){v.failed=true;return}
-  const blob=await response.blob();if(blob.size!==length||blob.size>maxImageBytes){v.failed=true;return}
-  if(!imageItems.has(v.img)||!v.img.isConnected||!v.visible)return;
-  for(const other of imageItems.values()){if(imageBytes+blob.size<=maxCachedImageBytes)break;if(other.objectUrl&&!other.visible)releaseImage(other)}
-  if(imageBytes+blob.size>maxCachedImageBytes){v.next=Date.now()+3000;return}
-  v.objectUrl=URL.createObjectURL(blob);v.bytes=blob.size;imageBytes+=v.bytes;v.img.src=v.objectUrl;v.label.hidden=true;
- }catch(e){if(e.name!=='AbortError'){if(++v.attempts<=2)v.next=Date.now()+1000*v.attempts;else v.failed=true}}
- finally{if(v.failed&&imageItems.has(v.img)){v.label.hidden=false;v.label.textContent=v.viewOnly?'Preview unavailable.':'Preview unavailable. Use Download to open the attachment.'}imageActive=null;scheduleImages(80)}
+// Fast picture loading: prefetch well ahead of the viewport, up to six
+// previews in flight nearest-first, never abort a load just because it
+// scrolled past (it lands in cache), and keep decoded blobs keyed by the
+// stable media key so re-rendered history shows pictures instantly.
+const imageItems=new Map(),imageBlobCache=new Map();let imageTimer=null,imageBytes=0,imageInFlight=0;
+const maxImageBytes=12*1024*1024,maxCachedImageBytes=64*1024*1024,MAX_IMAGE_IN_FLIGHT=6;
+const imageObserver=new IntersectionObserver(entries=>{for(const e of entries){const v=imageItems.get(e.target);if(!v)continue;v.near=e.isIntersecting;}scheduleImages()},{root:null,rootMargin:'1600px 0px',threshold:0});
+function cacheBlob(key,blob){if(!key)return;const old=imageBlobCache.get(key);if(old){imageBytes-=old.size;URL.revokeObjectURL(old.url);imageBlobCache.delete(key)}
+ const entry={url:URL.createObjectURL(blob),size:blob.size};imageBlobCache.set(key,entry);imageBytes+=blob.size;
+ while(imageBytes>maxCachedImageBytes&&imageBlobCache.size>1){const k=imageBlobCache.keys().next().value;if(k===key)break;const e=imageBlobCache.get(k);imageBytes-=e.size;URL.revokeObjectURL(e.url);imageBlobCache.delete(k)}
+ return entry.url}
+function clearImagePreviews(){clearTimeout(imageTimer);imageTimer=null;for(const v of imageItems.values()){imageObserver.unobserve(v.img);v.controller?.abort()}imageItems.clear();}
+function scheduleImages(delay=0){if(imageTimer!==null)return;imageTimer=setTimeout(()=>{imageTimer=null;loadVisibleImages()},delay)}
+function loadVisibleImages(){
+ if(document.hidden)return;
+ const now=Date.now(),vh=innerHeight||800;
+ const pending=[...imageItems.values()].filter(v=>v.near&&v.img.isConnected&&!v.done&&!v.loading&&!v.failed&&v.next<=now)
+  .sort((a,b)=>Math.abs(a.img.getBoundingClientRect().top-vh/2)-Math.abs(b.img.getBoundingClientRect().top-vh/2));
+ for(const v of pending){if(imageInFlight>=MAX_IMAGE_IN_FLIGHT)break;void loadImage(v)}
+ const waiting=[...imageItems.values()].filter(v=>v.near&&!v.done&&!v.loading&&!v.failed&&v.next>now);
+ if(waiting.length)scheduleImages(Math.max(100,Math.min(...waiting.map(x=>x.next-now))));
 }
-function inlineImage(section,media,preview,viewOnly=false){const img=el('img','inline-image');img.alt=media.name||'Photo';img.decoding='async';const label=el('small','preview-label','Loading image when visible…');section.append(img,label);const v={img,label,url:preview,viewOnly,visible:false,attempts:0,next:0,failed:false,objectUrl:null,bytes:0};imageItems.set(img,v);imageObserver.observe(img);img.addEventListener('error',()=>{if(v.objectUrl){releaseImage(v);v.failed=true;label.hidden=false;label.textContent=viewOnly?'Image format unavailable.':'Image format unavailable. Use Download.'}})}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleImages();else imageActive?.controller.abort()});
+async function loadImage(v){
+ v.loading=true;imageInFlight++;const controller=new AbortController();v.controller=controller;
+ try{
+  const response=await fetch(v.url,{credentials:'same-origin',redirect:'error',signal:controller.signal});
+  if(response.status===429||response.status===503){if(++v.attempts<=6)v.next=Date.now()+Math.min(5000,500*2**v.attempts);else v.failed=true;return}
+  if(!response.ok||!/^image\/(jpeg|png|webp|gif)(?:;|$)/i.test(response.headers.get('content-type')||'')){if(++v.attempts<=2)v.next=Date.now()+800*v.attempts;else v.failed=true;return}
+  const blob=await response.blob();
+  if(!blob.size||blob.size>maxImageBytes){v.failed=true;return}
+  v.done=true;
+  const objectUrl=cacheBlob(v.key,blob)||URL.createObjectURL(blob);
+  if(v.img.isConnected){v.img.src=objectUrl;v.label.hidden=true}
+ }catch(e){if(e.name!=='AbortError'){if(++v.attempts<=4)v.next=Date.now()+700*v.attempts;else v.failed=true}}
+ finally{v.loading=false;v.controller=null;imageInFlight--;
+  if(v.failed&&imageItems.has(v.img)){v.label.hidden=false;v.label.textContent=v.viewOnly?'Preview unavailable.':'Preview unavailable. Use Download to open the attachment.'}
+  scheduleImages(30)}
+}
+function inlineImage(section,media,preview,viewOnly=false){const img=el('img','inline-image');img.alt=media.name||'Photo';img.decoding='async';img.loading='eager';
+ if(media.width&&media.height)img.style.aspectRatio=media.width+'/'+media.height;
+ const label=el('small','preview-label','Loading picture…');section.append(img,label);
+ const hit=media.key&&imageBlobCache.get(media.key);
+ if(hit){img.src=hit.url;label.hidden=true;imageBlobCache.delete(media.key);imageBlobCache.set(media.key,hit);return}
+ const v={img,label,url:preview,key:media.key||null,viewOnly,near:false,attempts:0,next:0,failed:false,done:false,loading:false,controller:null};
+ imageItems.set(img,v);imageObserver.observe(img);
+ img.addEventListener('error',()=>{if(v.done){v.done=false;v.failed=true;label.hidden=false;label.textContent=viewOnly?'Image format unavailable.':'Image format unavailable. Use Download.'}})}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleImages()});
 async function fetchHistory(path,generation){for(let attempt=0;;attempt++){try{return await api(path)}catch(e){if(generation!==viewEpoch||!isHistory()||e.status!==429||attempt>=3)throw e;await new Promise(r=>setTimeout(r,300*2**attempt));if(generation!==viewEpoch)throw Error('Navigation changed');}}}
 function resetSession(message=''){
  clearImagePreviews();resetCalendar();epoch++;viewEpoch++;dialogEpoch++;clearTimeout(timer);flow=null;csrf=null;me=null;polling=false;dialogs=[];dialogCursor=null;resultCursor=null;activeDialog=null;dialogBusy=false;resultBusy=false;
@@ -219,7 +238,7 @@ function drawMessage(msg){
  if(media){const section=el('div','attachment');section.append(el('strong','',media.name||media.kind||'Attachment'));
   if(!mediaAllowed(media)){section.append(el('small','','This attachment is protected or temporary and cannot be retrieved.'))}
   else{
-   const size=formatSize(media.size);if(size)section.append(el('small','',size));const preview=safeMediaUrl(media.previewUrl),download=safeMediaUrl(media.downloadUrl);
+   const size=media.size>0?formatSize(media.size):'';if(size)section.append(el('small','',size));const preview=safeMediaUrl(media.previewUrl),download=safeMediaUrl(media.downloadUrl);
    if(preview&&media.kind==='photo'&&/^image\/(jpeg|png|webp|gif)$/i.test(media.mime||'')){inlineImage(section,media,preview,viewOnly)}
    if(preview&&['video','audio','voice'].includes(media.kind)){const player=el(media.kind==='video'?'video':'audio');player.controls=true;player.preload='none';player.src=preview;section.append(player)}
    if(download&&!viewOnly){const link=el('a','','Download');link.href=download;link.download='';link.rel='noopener noreferrer';section.append(link)}

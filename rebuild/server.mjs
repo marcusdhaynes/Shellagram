@@ -3,6 +3,7 @@ import {createReadStream,statSync,realpathSync} from 'node:fs';
 import {resolve,extname,sep} from 'node:path';
 import {timingSafeEqual,createHash} from 'node:crypto';
 import {Store,token,keyFromEnv} from './store.mjs';
+import {peerKey} from './telegram.mjs';
 export {Store,keyFromEnv};
 const safeError=(status,message)=>Object.assign(Error(message),{status});
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -14,11 +15,28 @@ const body=async req=>{if(req.headers['content-type']?.split(';')[0]!=='applicat
 const cleanUser=u=>{if(!u||typeof u.id!=='string'||!u.id||u.id.length>256)throw safeError(401,'Invalid account');if(u.telegramId!=null&&!/^\d{1,24}$/.test(String(u.telegramId)))throw safeError(401,'Invalid identity');return {...u,id:u.id,name:String(u.name||'Somniel user').slice(0,100),telegramId:u.telegramId==null?undefined:String(u.telegramId)}};
 const bounded=(v,max=200)=>{if(v==null)return '';if(typeof v!=='string'||v.length>max)throw safeError(400,'Invalid input');return v};
 export function createServer({store,telegram,origin,publicDir,authHandler,revalidateSession,flowTtlMs=180000,handleTtlMs=900000,allowHttpForTests=false,phoneAdminUid=null,ownerReadMode=null}){
- if(!allowHttpForTests&&!origin?.startsWith('https://'))throw Error('HTTPS origin required');const flows=new Map(),handles=new Map(),busy=new Set(),limits=new Map();let stopping=false;
+ if(!allowHttpForTests&&!origin?.startsWith('https://'))throw Error('HTTPS origin required');const flows=new Map(),handles=new Map(),busy=new Set(),limits=new Map(),mediaCache=new Map();let stopping=false,mediaCacheBytes=0;const MEDIA_CACHE_MAX=128*1024*1024;
  if(ownerReadMode!==null&&(!ownerReadMode||typeof ownerReadMode.sessionForRequest!=='function'||typeof ownerReadMode.withRead!=='function'))throw Error('Owner read mode requires verified session and internal reader');
  const ownerRoute=path=>path==='/api/dialogs'||path==='/api/search'||path==='/api/files'||/^\/api\/dialogs\/[\w-]{43}\/(?:messages|calendar-bounds|calendar-month)$/.test(path)||/^\/api\/media\/[\w-]{43}$/.test(path);
  const cap=(uid,kind,obj)=>{if(handles.size>=40000)throw safeError(503,'Too many open references');const id=token();handles.set(id,{uid,kind,obj,expires:Date.now()+handleTtlMs});return id};
  const lookup=(uid,id,kind)=>{const h=handles.get(id);if(!h||h.uid!==uid||h.kind!==kind||h.expires<Date.now())throw safeError(404,'Not found; refresh the list');h.expires=Date.now()+handleTtlMs;return h.obj};
+ const putMediaCache=(key,media)=>{if(!Buffer.isBuffer(media?.bytes)||media.bytes.length>16*1024*1024||mediaCache.has(key))return;
+  while(mediaCacheBytes+media.bytes.length>MEDIA_CACHE_MAX&&mediaCache.size){const k=mediaCache.keys().next().value;mediaCacheBytes-=mediaCache.get(k).bytes.length;mediaCache.delete(k)}
+  mediaCache.set(key,{...media});mediaCacheBytes+=media.bytes.length};
+ const warming=new Set();
+ // Warm preview cache for a page of history in the background so pictures
+ // are already in memory when scrolled to. Bounded and deduped.
+ const warmMedia=(uid,session,dialog,items,fetchMedia)=>{
+  let queued=0;
+  for(const m of items){
+   if(queued>=12)break;
+   if(m.media?.kind!=='photo'||m.media.protected)continue;
+   const key=uid+'|'+peerKey(dialog.ref)+'|'+m.ref+'|preview';
+   if(mediaCache.has(key)||warming.has(key))continue;
+   warming.add(key);queued++;
+   void (async()=>{try{const media=await fetchMedia(dialog,m.ref);if(media&&!media.protected)putMediaCache(key,media)}catch{}finally{warming.delete(key)}})();
+  }
+ };
  const invalidate=uid=>{for(const [id,h] of handles)if(h.uid===uid)handles.delete(id)};
  const cancel=f=>{f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.qrDataUrl=undefined;f.state='cancelled';flows.delete(f.flowId)};
  let cleaning=false;
@@ -71,7 +89,7 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
     const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'};
     res.writeHead(200,{'Content-Type':types[extname(target)]||'application/octet-stream'});return createReadStream(target).pipe(res)
    }
-   if(!session)throw safeError(401,'Sign in with Somniel');const user=session.user,uid=ownerReadMode?session.scope:user.id;rate('api:'+uid,200);
+   if(!session)throw safeError(401,'Sign in with Somniel');const user=session.user,uid=ownerReadMode?session.scope:user.id;rate('api:'+uid,path.startsWith('/api/media/')?3000:600);
    if(!['GET','HEAD'].includes(method)&&(!equal(req.headers['x-csrf-token'],session.csrf)||req.headers.origin!==origin))throw safeError(403,'CSRF or origin rejected');
    if(path==='/api/logout'&&method==='POST'){clearSession();return json(res,200,{ok:true})}
    if(session.access&&(!['GET','HEAD'].includes(method)||path.startsWith('/api/telegram/')||path.startsWith('/api/access/')))throw safeError(403,'Tablet access is read-only');
@@ -115,12 +133,18 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
    }
    const dm=path.match(/^\/api\/dialogs\/([\w-]{43})\/messages$/);
    if(dm){const d=lookup(uid,dm[1],'dialog'),q=bounded(url.searchParams.get('q')),direction=url.searchParams.get('direction')||'latest';if(!['oldest','latest'].includes(direction)||(q&&direction==='oldest'))throw safeError(400,'Invalid history direction');const rawStart=url.searchParams.get('dayStart'),rawEnd=url.searchParams.get('dayEnd');let dayStart,dayEnd;if(rawStart!==null||rawEnd!==null){if(q||direction!=='latest'||!/^\d{1,10}$/.test(rawStart||'')||!/^\d{1,10}$/.test(rawEnd||''))throw safeError(400,'Invalid calendar day');dayStart=Number(rawStart);dayEnd=Number(rawEnd);if(!Number.isSafeInteger(dayStart)||!Number.isSafeInteger(dayEnd)||dayStart<0||dayEnd>2147483647||dayEnd-dayStart<21*3600||dayEnd-dayStart>27*3600)throw safeError(400,'Invalid calendar day')}
- const route=dayStart!==undefined?path+':day:'+dayStart+':'+dayEnd:path+':'+direction+':'+q,opts={...page(uid,url,route),q,reverse:direction==='oldest',...(dayStart!==undefined?{dayStart,dayEnd}:{})};const p=await withAccount(uid,c=>telegram.messages(c,d,opts));return json(res,200,{...outputPage(uid,route,p.items.map(m=>messageView(uid,m,d)),p.next),total:p.total??null})}
+ const route=dayStart!==undefined?path+':day:'+dayStart+':'+dayEnd:path+':'+direction+':'+q,opts={...page(uid,url,route),q,reverse:direction==='oldest',...(dayStart!==undefined?{dayStart,dayEnd}:{})};const p=await withAccount(uid,c=>telegram.messages(c,d,opts));warmMedia(uid,session,d,p.items,(dialog,id)=>withAccount(uid,c=>telegram.media(c,dialog,id,{inline:true})));return json(res,200,{...outputPage(uid,route,p.items.map(m=>messageView(uid,m,d)),p.next),total:p.total??null})}
    if(path==='/api/search'||path==='/api/files'){const q=bounded(url.searchParams.get('q')),kind=path.endsWith('/files')?bounded(url.searchParams.get('kind')||'all',20):undefined;if(path.endsWith('/search')&&!q)throw safeError(400,'Search term required');if(kind&&!['all','photo','video','audio','voice','document'].includes(kind))throw safeError(400,'Invalid category');const route=path+':'+q+':'+kind,p=await withAccount(uid,c=>telegram.search(c,{...page(uid,url,route),q,kind}));return json(res,200,outputPage(uid,route,p.items.map(m=>({...messageView(uid,m,m.dialog),dialogId:cap(uid,'dialog',m.dialog),dialogTitle:m.dialog.title})),p.next))}
    const mm=path.match(/^\/api\/media\/([\w-]{43})$/);
    if(mm){const {dialog,id}=lookup(uid,mm[1],'message');
-    return await withAccount(uid,async c=>{
-      const inline=url.searchParams.get('preview')==='1';const media=await telegram.media(c,dialog,id,{inline});
+    const inline=url.searchParams.get('preview')==='1';
+    // Server-side media cache: a photo already fetched for this account is
+    // served from memory with no Telegram round trip and no read-slot use,
+    // so scrolling back over pictures is instant.
+    const cacheKey=uid+'|'+peerKey(dialog.ref)+'|'+id+'|'+(inline?'preview':'full');
+    const cached=mediaCache.get(cacheKey);
+    const serveMedia=async media=>{
+      if(!media||media.protected)throw safeError(404,'Unavailable or protected media');
       if(!media||media.protected)throw safeError(404,'Unavailable or protected media');
       const size=media.size||media.bytes?.length;
       if(!Number.isSafeInteger(size)||size<1||size>4*1024**3||(inline&&size>12*1024*1024))throw safeError(413,'Media size limit');
@@ -132,12 +156,20 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
       const mime=/^(image\/(jpeg|png|webp|gif)|audio\/(mpeg|ogg|mp4|wav)|video\/(mp4|webm))$/.test(media.mime)?media.mime:'application/octet-stream';
       const name=String(media.name||'file').replace(/[^\w. -]/g,'_').slice(0,120)||'file';
       const download=url.searchParams.get('download')==='1'||mime==='application/octet-stream';
-      res.writeHead(partial?206:200,{'Content-Type':mime,'Content-Length':end-start+1,'Content-Disposition':(download?'attachment':'inline')+'; filename="'+name+'"','Cross-Origin-Resource-Policy':'same-origin','Accept-Ranges':'bytes',...(partial?{'Content-Range':'bytes '+start+'-'+end+'/'+size}:{})});
-      if(Buffer.isBuffer(media.bytes))return res.end(media.bytes.subarray(start,end+1));
+      const etag=Buffer.isBuffer(media.bytes)?'"'+createHash('sha256').update(media.bytes).digest('base64url').slice(0,32)+'"':null;
+      if(etag&&req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':'private, max-age=86400'});return res.end()}
+      res.writeHead(partial?206:200,{'Content-Type':mime,'Content-Length':end-start+1,'Content-Disposition':(download?'attachment':'inline')+'; filename="'+name+'"','Cross-Origin-Resource-Policy':'same-origin','Accept-Ranges':'bytes','Cache-Control':'private, max-age=86400',...(etag?{'ETag':etag}:{}),...(partial?{'Content-Range':'bytes '+start+'-'+end+'/'+size}:{})});
+      if(Buffer.isBuffer(media.bytes)){
+        if(!mediaCache.has(cacheKey))putMediaCache(cacheKey,media);
+        else{const hit=mediaCache.get(cacheKey);mediaCache.delete(cacheKey);mediaCache.set(cacheKey,hit)}
+        return res.end(media.bytes.subarray(start,end+1));
+      }
       if(typeof media.stream!=='function')throw Error('Media stream unavailable');
       const deadline=setTimeout(()=>res.destroy(),15*60_000);deadline.unref();
       try{let sent=0;for await(const chunk of media.stream(start,end)){if(res.destroyed)break;if(!Buffer.isBuffer(chunk)||sent+chunk.length>end-start+1)throw Error('Invalid stream size');sent+=chunk.length;if(!res.write(chunk)){await new Promise((resolve,reject)=>{const close=()=>{res.off('drain',drain);reject(Error('Media request closed'))};const drain=()=>{res.off('close',close);resolve()};res.once('close',close);res.once('drain',drain)})}}if(!res.destroyed){if(sent!==end-start+1)throw Error('Incomplete download');res.end()}}finally{clearTimeout(deadline)}
-    })}
+    };
+    if(cached)return await serveMedia(cached);
+    return await withAccount(uid,async c=>serveMedia(await telegram.media(c,dialog,id,{inline})))}
 
    throw safeError(404,'Not found');
   }catch(e){if(res.headersSent)return res.destroy();const status=e.status&&e.status>=400&&e.status<=599?e.status:e.code==='ENOENT'?404:500;return json(res,status,{error:status===500?'Request failed':bounded(String(e.status?e.message:'Not found'),300)})}

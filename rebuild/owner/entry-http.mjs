@@ -57,7 +57,7 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
  }
 
  const limits=new Map();
- function rate(req){const ip=req.socket.remoteAddress||'unknown',t=now();for(const [k,v] of limits)if(v.until<t)limits.delete(k);if(limits.size>2048)deny();let v=limits.get(ip);if(!v){v={n:0,until:t+60000};limits.set(ip,v);}if(++v.n>120)deny();}
+ function rate(req){const ip=req.socket.remoteAddress||'unknown',t=now();for(const [k,v] of limits)if(v.until<t)limits.delete(k);if(limits.size>2048)deny();let v=limits.get(ip);if(!v){v={n:0,until:t+60000};limits.set(ip,v);}if(++v.n>3000)deny();}
  function get(req){const sid=cookieValue(req);if(!sid)return null;const id=hash(sid),r=sql('SELECT * FROM owner_browser WHERE id=?').get(id);if(!r)return null;const session=open(id,r.payload);if(r.expires<=now()){sql('DELETE FROM owner_browser WHERE id=?').run(id);identity.forget(session.context);return null;}return {...session,id};}
  function clear(session){if(session){if(session.kind){deviceAccess?.forget(session.context);}else{sql('DELETE FROM owner_browser WHERE id=?').run(session.id);identity.forget(session.context);}}}
  function issue(req,res,bound){if(!bound||!uuid(bound.uid)||!opaque(bound.context)||Object.keys(bound).sort().join(',')!=='context,uid')deny();
