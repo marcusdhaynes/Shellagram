@@ -47,9 +47,42 @@ async function loadImage(v){
   if(v.failed&&imageItems.has(v.img)){v.label.hidden=false;v.label.textContent=v.viewOnly?'Preview unavailable.':'Preview unavailable. Use Download to open the attachment.'}
   scheduleImages(30)}
 }
-function inlineImage(section,media,preview,viewOnly=false){const img=el('img','inline-image');img.alt=media.name||'Photo';img.decoding='async';img.loading='eager';
+
+// Full-size lightbox: click a picture to view it large, click anywhere
+// (or Esc / Back) to close. Shows the already-loaded preview instantly,
+// then swaps in the full-resolution original when it arrives.
+let lightbox=null,lightboxUrl=null,lightboxPushed=false;
+function closeLightbox(fromPop=false){if(!lightbox)return;lightbox.remove();lightbox=null;
+ if(lightboxUrl){URL.revokeObjectURL(lightboxUrl);lightboxUrl=null}
+ document.documentElement.style.overflow='';
+ if(lightboxPushed&&!fromPop){lightboxPushed=false;history.back()}else lightboxPushed=false}
+addEventListener('popstate',()=>closeLightbox(true));
+addEventListener('keydown',e=>{if(e.key==='Escape')closeLightbox()});
+async function openLightbox(img,fullUrl){
+ closeLightbox();
+ const overlay=el('div','lightbox');overlay.setAttribute('role','dialog');overlay.setAttribute('aria-label','Full size picture. Click to close.');
+ const big=el('img','lightbox-image');big.alt=img.alt||'Photo';big.src=img.currentSrc||img.src;
+ const hint=el('small','lightbox-hint','Loading full size… click anywhere to close');
+ overlay.append(big,hint);document.body.append(overlay);lightbox=overlay;
+ document.documentElement.style.overflow='hidden';
+ try{history.pushState({lightbox:true},'');lightboxPushed=true}catch{}
+ overlay.addEventListener('click',()=>closeLightbox());
+ if(!fullUrl||fullUrl===img.dataset.previewUrl){hint.textContent='Click anywhere to close';return}
+ try{
+  const response=await fetch(fullUrl,{credentials:'same-origin',redirect:'error'});
+  if(!response.ok||!/^image\/(jpeg|png|webp|gif)(?:;|$)/i.test(response.headers.get('content-type')||''))throw Error('full');
+  const blob=await response.blob();if(!blob.size)throw Error('full');
+  if(lightbox!==overlay)return;
+  lightboxUrl=URL.createObjectURL(blob);big.src=lightboxUrl;hint.textContent='Click anywhere to close';
+ }catch{if(lightbox===overlay)hint.textContent='Full size unavailable — showing preview. Click anywhere to close'}
+}
+
+function inlineImage(section,media,preview,viewOnly=false,fullUrl=null){const img=el('img','inline-image');img.alt=media.name||'Photo';img.decoding='async';img.loading='eager';
  if(media.width&&media.height)img.style.aspectRatio=media.width+'/'+media.height;
  const label=el('small','preview-label','Loading picture…');section.append(img,label);
+ img.dataset.previewUrl=preview;img.title='Click to view full size';img.tabIndex=0;img.setAttribute('role','button');
+ const open=()=>{if(img.src)void openLightbox(img,fullUrl||preview)};
+ img.addEventListener('click',open);img.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}});
  const hit=media.key&&imageBlobCache.get(media.key);
  if(hit){img.src=hit.url;label.hidden=true;imageBlobCache.delete(media.key);imageBlobCache.set(media.key,hit);return}
  const v={img,label,url:preview,key:media.key||null,viewOnly,near:false,attempts:0,next:0,failed:false,done:false,loading:false,controller:null};
@@ -239,7 +272,7 @@ function drawMessage(msg){
   if(!mediaAllowed(media)){section.append(el('small','','This attachment is protected or temporary and cannot be retrieved.'))}
   else{
    const size=media.size>0?formatSize(media.size):'';if(size)section.append(el('small','',size));const preview=safeMediaUrl(media.previewUrl),download=safeMediaUrl(media.downloadUrl);
-   if(preview&&media.kind==='photo'&&/^image\/(jpeg|png|webp|gif)$/i.test(media.mime||'')){inlineImage(section,media,preview,viewOnly)}
+   if(preview&&media.kind==='photo'&&/^image\/(jpeg|png|webp|gif)$/i.test(media.mime||'')){inlineImage(section,media,preview,viewOnly,download)}
    if(preview&&['video','audio','voice'].includes(media.kind)){const player=el(media.kind==='video'?'video':'audio');player.controls=true;player.preload='none';player.src=preview;section.append(player)}
    if(download&&!viewOnly){const link=el('a','','Download');link.href=download;link.download='';link.rel='noopener noreferrer';section.append(link)}
    if(viewOnly&&!preview)section.append(el('small','','Attachment reference (not an inline preview).'));
