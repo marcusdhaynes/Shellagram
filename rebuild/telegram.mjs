@@ -61,12 +61,26 @@ export class TelegramAdapter{
  dialog(d){
   const e=d.entity;
   // InputPeer objects are retained only in server-side opaque handles.
-  return {ref:d.inputEntity,title:d.title||'Saved Messages',kind:e?.self?'saved':d.isUser?'private':d.isChannel&&!e?.megagroup?'channel':'group',unread:d.unreadCount||0,preview:text(d.message?.message).slice(0,250),date:date(d.date),protected:!!e?.noforwards}
+  let key='';try{key=String(utils.getPeerId(e||d.inputEntity))}catch{key=String(d.id??'')}
+  return {ref:d.inputEntity,key,title:d.title||'Saved Messages',kind:e?.self?'saved':d.isUser?'private':d.isChannel&&!e?.megagroup?'channel':'group',unread:d.unreadCount||0,preview:text(d.message?.message).slice(0,250),date:date(d.date),protected:!!e?.noforwards,archived:!!d.archived,pinned:!!d.pinned}
  }
- async dialogs(c,{offset=0,limit=30}){
-  const opts={limit:limit+1,...(offset&&typeof offset==='object'?{offsetDate:offset.date,offsetId:offset.id,offsetPeer:offset.peer,ignorePinned:true}:{})};
-  const ds=await c.getDialogs(opts);const selected=ds.slice(0,limit),last=selected.at(-1);
-  return {items:selected.map(d=>this.dialog(d)),next:ds.length>limit&&last?{date:last.date,id:last.message.id,peer:last.inputEntity}:null}
+ async dialogs(c){
+  // Retrieve EVERY conversation: folder 0 (main list, which also contains
+  // every custom-folder chat) and folder 1 (archived). No limit is passed,
+  // so the iterator paginates internally until Telegram returns no more.
+  // Omitting folder (the old behaviour) returns only the main list plus an
+  // archive placeholder, silently dropping every archived chat.
+  const byKey=new Map();let main=0,archived=0;
+  for(const folder of [0,1]){
+   const ds=await c.getDialogs({folder});
+   for(const d of ds){
+    const item=this.dialog(d);if(!item.key)continue;
+    if(byKey.has(item.key))continue;
+    byKey.set(item.key,item);if(folder===1)archived++;else main++;
+   }
+  }
+  const items=[...byKey.values()].sort((a,b)=>Number(b.pinned&&!b.archived)-Number(a.pinned&&!a.archived)||String(b.date||'').localeCompare(String(a.date||'')));
+  return {items,next:null,total:items.length,mainTotal:main,archivedTotal:archived}
  }
  message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const sticker=!!doc?.attributes?.some(a=>a.className==='DocumentAttributeSticker'||a.className==='DocumentAttributeCustomEmoji');const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
   if(photo)kind='photo';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':/^image\/(jpeg|png|webp|gif)$/i.test(doc.mimeType||'')?'photo':'document'}
@@ -82,7 +96,7 @@ export class TelegramAdapter{
     // Only selected-day records are sent; the cursor remains opaque and day-scoped.
     return {items:within.map(m=>this.message(m,d)),next:more?raw.at(-1)?.id:null}
   }
-  const items=raw.map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null}
+  const items=raw.map(m=>this.message(m,d));if(!offset&&!q&&!reverse&&items.length){await c.markAsRead(d.ref,undefined,{maxId:items[0].ref})}return {items,next:ms.length>limit?items.at(-1)?.ref:null,total:Number.isSafeInteger(ms.total)?ms.total:null}
  }
  // Calendar metadata only. Sparse date probes skip every empty day without reading full histories.
  async calendarBounds(c,d){const [newestRows,oldestRows]=await Promise.all([c.getMessages(d.ref,{limit:1}),c.getMessages(d.ref,{limit:1,reverse:true})]);const newest=newestRows[0],oldest=oldestRows[0];if(!newest&&!oldest)return {first:null,last:null};const first=Number(oldest?.date),last=Number(newest?.date);if(!Number.isInteger(first)||!Number.isInteger(last)||first<0||last<first)throw Error('Calendar dates unavailable');return {first,last}}
