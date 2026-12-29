@@ -55,7 +55,7 @@ export class TelegramAdapter{
   }
  }
  async withClient(session,callback){const client=this.client(session);try{await client.connect();await client.invoke(new Api.updates.GetState());return await callback(client)}catch(e){if(revoked(e))throw Object.assign(Error('Telegram authorization expired'),{status:409,expired:true});throw e}finally{await client.disconnect().catch(()=>{})}}
- async verifiedSelf(c){const u=await c.getMe();return {id:text(u?.id),phone:typeof u?.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(u.phone)?u.phone:null}}
+ async verifiedSelf(c){const u=await c.getMe();return {id:text(u?.id),phone:typeof u?.phone==='string'&&/^[1-9][0-9]{6,14}$/.test(u.phone)?u.phone:null,name:[u?.firstName,u?.lastName].filter(x=>typeof x==='string'&&x).join(' ')||'Telegram account',username:typeof u?.username==='string'&&u.username?u.username:null}}
  async cleanupPending(session){const c=this.client(session);try{await c.connect();await c.invoke(new Api.updates.GetState());await c.invoke(new Api.auth.LogOut({}))}catch(e){if(!revoked(e)&&errCode(e)!=='AUTH_KEY_UNREGISTERED')throw e}finally{await c.disconnect().catch(()=>{})}}
  async disconnect(session){return this.withClient(session,c=>c.invoke(new Api.auth.LogOut({})))}
  dialog(d){

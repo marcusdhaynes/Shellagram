@@ -64,7 +64,7 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
   sql('DELETE FROM owner_browser WHERE expires<=?').run(now());if(sql('SELECT count(*) n FROM owner_browser').get().n>=500)deny();clear(get(req));const sid=random(),id=hash(sid);sql('INSERT INTO owner_browser VALUES(?,?,?)').run(id,seal(id,{uid:bound.uid,context:bound.context,csrf:random()}),now()+sessionTtlMs);cookie(res,sid,Math.floor(sessionTtlMs/1000));
  }
  async function authenticated(req,res){const deviceToken=deviceAccess?.cookie(req);if(deviceToken){const device=await deviceAccess.verify(deviceToken);if(device)return device;}const s=get(req);if(!s)return null;try{const live=await identity.verifyIdentity(s.context);if(live?.sub!==s.uid||!opaque(live.sessionBinding))deny();return s;}catch{clear(s);cookie(res,'',0);return null;}}
- async function connected(s){try{const v=await ownerService.ownerStatus({context:s.context,serviceContext:privateServiceContext});return v?.connected===true&&Object.keys(v).length===1;}catch{return false;}}
+ async function connected(s){try{const v=await ownerService.ownerStatus({context:s.context,serviceContext:privateServiceContext});return v?.connected===true?v:false;}catch{return false;}}
  const formName='__Host-shellagram-tablet-csrf',attempts=new Map();
  function tabletForm(res,message='',status=200){
   const csrf=random(),prev=res.getHeader('Set-Cookie');res.setHeader('Set-Cookie',[...(Array.isArray(prev)?prev:prev?[prev]:[]),formName+'='+csrf+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600']);
@@ -91,7 +91,7 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
     const data=JSON.parse(Buffer.concat(parts).toString());if(!data||Object.keys(data).join(',')!=='code')deny();
     const token=await deviceAccess.unlock(data.code);deviceAccess.forget(deviceAccess.cookie(req));deviceAccess.setCookie(res,token);return json(res,200,{ok:true});
    }
-   if(deviceAccess&&!url.search&&path==='/tablet'&&req.method==='GET'){if(await authenticated(req,res))return redirect(res,'/');return tabletForm(res);}
+   if(deviceAccess&&path==='/tablet'&&req.method==='GET'&&(!url.search||url.search==='?switch=1')){if(!url.search&&await authenticated(req,res))return redirect(res,'/');return tabletForm(res,url.search?'Switch account: enter the phone number of the other connected Telegram account. Neither account is logged out; switch back the same way.':'');}
    if(deviceAccess&&!url.search&&path==='/api/device/passphrase'&&req.method==='GET'){const s=await authenticated(req,res);if(s?.kind!=='laptop')return json(res,403,{error:'Laptop owner access required'});const digits=await deviceAccess.passphrase(s.context);return json(res,200,{phone:digits,passphrase:digits});}
    if(path==='/auth/login'||path==='/api/login'){
     if(req.method!=='GET')deny();if(await authenticated(req,res))return redirect(res,'/');
@@ -109,7 +109,7 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
     const s=await authenticated(req,res);
     if(!s){if(path==='/'&&req.method==='GET')return deviceAccess?tabletForm(res):redirect(res,'/auth/login');if(path==='/api/me'&&req.method==='GET')return json(res,200,{user:null,telegram:{connected:false},ownerOnly:true,configured:false});return json(res,401,{error:'Sign in with Somniel'});}
     if(path==='/'&&req.method==='GET'&&!url.search)return serveAsset(res,path);
-    if(path==='/api/me'&&req.method==='GET'&&!url.search)return json(res,200,{user:{id:s.uid,name:'Somniel account'},csrf:s.csrf,telegram:{connected:await connected(s)},ownerOnly:true,configured:viewer.allowDirectOwnerStart===true&&!s.kind,tabletAccess:s.kind==='tablet',devicePassphrase:s.kind==='laptop'});
+    if(path==='/api/me'&&req.method==='GET'&&!url.search){const st=await connected(s);return json(res,200,{user:{id:s.uid,name:'Somniel account'},csrf:s.csrf,telegram:{connected:!!st,...(st?.account?{account:st.account}:{})},ownerOnly:true,configured:viewer.allowDirectOwnerStart===true&&!s.kind,tabletAccess:s.kind==='tablet',devicePassphrase:s.kind==='laptop'});}
     if((path==='/api/logout'||path==='/api/telegram/disconnect')&&req.method==='POST'&&!url.search&&req.headers.origin===origin){
      await ownerJson(req,s);
      if(path==='/api/logout'){clear(s);clear(get(req));cookie(res,'',0);deviceAccess?.setCookie(res,'',0);return json(res,200,{ok:true});}
@@ -144,7 +144,7 @@ export function openOwnerEntry({origin,filename,key,identity,ownerService,privat
    const s=await authenticated(req,res);
    if(!s){if(req.method==='GET'&&['/','/account'].includes(path))return redirect(res,'/auth/login');return json(res,401,{error:'Sign in with Somniel'});}
    if(req.method==='GET'&&['/','/account'].includes(path))return html(res,{connected:await connected(s),csrf:s.csrf});
-   if(req.method==='GET'&&path==='/api/me')return json(res,200,{signedIn:true,telegram:{connected:await connected(s)},ownerOnly:true});
+   if(req.method==='GET'&&path==='/api/me')return json(res,200,{signedIn:true,telegram:{connected:!!await connected(s)},ownerOnly:true});
    if(req.method!=='POST'||req.headers.origin!==origin||!['/api/logout','/api/account/telegram/revoke'].includes(path))deny();
    await post(req,path==='/api/logout'?'logout':'revoke',s.csrf);
    if(path==='/api/logout'){clear(s);cookie(res,'',0);return redirect(res,'/auth/login');}

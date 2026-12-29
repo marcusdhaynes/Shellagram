@@ -35,7 +35,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
  async function connected(x){
   const r=rowFor(x.uid);if(!r)return false;if(r.telegramId!==x.telegramId)reject();
   const self=await telegram.withClient(r.session,c=>telegram.verifiedSelf(c));if(String(self?.id)!==x.telegramId)reject();
-  return true; // no phone, session, message or media data returned
+  return {name:self.name||'Telegram account',username:self.username||null}; // display identity only; no phone/session/content
  }
  const pending=(f,session,expiry)=>{if(typeof session==='string'&&session.length>0&&session.length<=32768)sql('INSERT INTO owner_pending VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,cleanup_at=excluded.cleanup_at').run(f.id,seal('pending:'+f.id,{session}),Math.max(expiry||now(),f.expires)+5000);};
  const clearPending=f=>sql('DELETE FROM owner_pending WHERE id=?').run(f.id);
@@ -144,7 +144,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
    try{const p=open('pending:'+r.id,r.payload);await telegram.cleanupPending(p.session);sql('DELETE FROM owner_pending WHERE id=?').run(r.id);}catch{sql('UPDATE owner_pending SET cleanup_at=? WHERE id=?').run(now()+60000,r.id);}
   }
  }
- async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow)reject();return {connected:await connected(x)};}
+ async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow)reject();const account=await connected(x);return {connected:!!account,...(account?{account}:{})};}
  const connectionBinding=(x,r)=>createHmac('sha256',key).update('owner-view-v1:'+x.uid+':'+r.telegramId+':'+r.session).digest('base64url');
  async function privateGrantTag(input){const x=await privateOwner(input);const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))return null;return connectionBinding(x,r);}
  async function privatePassphraseProfile(input){const x=await privateOwner(input),r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))reject();const self=await telegram.withClient(r.session,v=>telegram.verifiedSelf(v));if(String(self?.id)!==x.telegramId||typeof self.phone!=='string'||! /^[1-9][0-9]{6,14}$/.test(self.phone)||rowFor(x.uid)?.session!==r.session||revoking.has(x.uid))reject();return {tag:connectionBinding(x,r),digits:self.phone};}
