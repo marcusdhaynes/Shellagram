@@ -12,13 +12,13 @@
  * Wire format: compact JWS, ES256 (P-256), typ "somniel-qr-identity+jwt".
  * Claims: iss, aud ("somniel-one-qr"), sub (<telegram numeric id>), telegram_id,
  * name, username (optional), state/nonce (echoed when supplied by the
- * relying party), amr ["mtproto_qr"], auth_time, iat, exp (iat+120), jti.
+ * relying party), amr ["mtproto_qr"], auth_time, iat, exp (iat+300), jti.
  */
 import {createHash, createPrivateKey, createPublicKey, randomBytes, sign as signBytes, verify as verifyBytes} from 'node:crypto';
 
 export const QR_IDENTITY_AUDIENCE = 'somniel-one-qr';
 export const QR_IDENTITY_TYP = 'somniel-qr-identity+jwt';
-export const QR_IDENTITY_TTL_SECONDS = 120;
+export const QR_IDENTITY_TTL_SECONDS = 300;
 
 const deny = () => { throw Error('QR identity assertion unavailable'); };
 const b64u = v => Buffer.from(v).toString('base64url');
@@ -114,7 +114,7 @@ export function verifyQrIdentityAssertion(assertion, {jwks, issuer, audience = Q
       (claims.nonce !== undefined && !binding(claims.nonce)) ||
       JSON.stringify(claims.amr) !== '["mtproto_qr"]' ||
       !Number.isSafeInteger(claims.iat) || claims.iat > t + 30 ||
-      claims.exp !== claims.iat + QR_IDENTITY_TTL_SECONDS || claims.exp <= t ||
+      claims.exp - claims.iat < 60 || claims.exp - claims.iat > QR_IDENTITY_TTL_SECONDS || claims.exp <= t ||
       claims.auth_time !== claims.iat ||
       typeof claims.jti !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(claims.jti)) deny();
   return Object.freeze(claims);

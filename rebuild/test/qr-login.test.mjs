@@ -21,7 +21,7 @@ test('assertion signs telegram id/name, verifies, and rejects tamper/expiry/wron
   const state0 = rand(); const {assertion, claims} = s.mint({telegramId: '424242', name: 'Ada  Lovelace', username: 'ada_l', state: state0});
   assert.equal(claims.sub, '424242');
   assert.equal(claims.aud, 'somniel-one-qr');
-  assert.equal(claims.exp - claims.iat, 120);
+  assert.equal(claims.exp - claims.iat, 300);
   assert.ok(!assertion.includes('session'));
   const verified = verifyQrIdentityAssertion(assertion, {jwks: s.jwks(), issuer: origin, now: () => clock});
   assert.equal(verified.telegram_id, '424242');
@@ -33,12 +33,12 @@ test('assertion signs telegram id/name, verifies, and rejects tamper/expiry/wron
   const forged = h + '.' + Buffer.from(JSON.stringify({...claims, telegram_id: '1', sub: '1'})).toString('base64url') + '.' + sig;
   assert.throws(() => verifyQrIdentityAssertion(forged, {jwks: s.jwks(), issuer: origin, now: () => clock}));
   assert.throws(() => verifyQrIdentityAssertion(assertion, {jwks: s.jwks(), issuer: origin, audience: 'other', now: () => clock}));
-  clock += 121_000;
+  clock += 301_000;
   assert.throws(() => verifyQrIdentityAssertion(assertion, {jwks: s.jwks(), issuer: origin, now: () => clock}));
   assert.throws(() => s.mint({telegramId: 'not-a-number', name: 'x'}));
 });
 
-async function fixture(t, {wrongSelf = false, password = false} = {}) {
+async function fixture(t, {wrongSelf = false, password = false, adoptResult = null} = {}) {
   const s = signer(Date.now);
   let finish, revoked = [];
   const telegram = {
@@ -57,7 +57,7 @@ async function fixture(t, {wrongSelf = false, password = false} = {}) {
   const adopted = [];
   const qr = openQrLogin({origin, filename: ':memory:', key: randomBytes(32), telegram, signer: s,
     claimSecret: 'C'.repeat(43),
-    adoptConnection: async v => { adopted.push(v); return v.uid === '94b09f74-0e3c-4a20-876a-633165fed987'; }});
+    adoptConnection: async v => { adopted.push(v); return adoptResult ?? (v.uid === '94b09f74-0e3c-4a20-876a-633165fed987'); }});
   const server = createServer(qr.handle);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   t.after(async () => { await new Promise(r => server.close(r)); await qr.close(); });
@@ -128,9 +128,25 @@ test('official two-step password completes the same flow; page offers existing-l
   const f = await fixture(t, {password: true});
   const page = await f.call('/sso/one-qr/start?return_to=' + encodeURIComponent('https://somniel.com/somniel-login/account/') + '&state=' + rand(), {method: 'GET'});
   assert.equal(page.status, 200);
-  assert.match(page.body, /href="\/auth\/login"/);
+  assert.match(page.body, /id="fallback-link"/);
+  assert.match(page.body, /No second QR/);
+  const startJs = await f.call('/sso/one-qr/start.js', {method: 'GET'});
+  assert.equal(startJs.status, 200);
+  assert.match(startJs.body, /somniel-one-qr-assertion/);
+  assert.match(startJs.body, /somniel-one-qr-failed/);
+  assert.match(startJs.body, /seneternal\.com/);
+  assert.ok(!startJs.body.includes('return_origin'));
   assert.equal((await f.call('/sso/one-qr/start?return_to=' + encodeURIComponent('https://evil.example.invalid/') + '&state=' + rand(), {method: 'GET'})).status, 403);
-  assert.equal((await f.call('/sso/one-qr/start?return_to=' + encodeURIComponent('https://marcusdhaynes.github.io/Other/') + '&state=' + rand(), {method: 'GET'})).status, 403);
+  // Any app path on Marcus's GitHub Pages host is allowed (single/multi segment)…
+  for (const ok of ['https://marcusdhaynes.github.io/SDGGold/', 'https://marcusdhaynes.github.io/Other/',
+    'https://marcusdhaynes.github.io/SDGGold', 'https://marcusdhaynes.github.io/Somniel/somniel-login/account/',
+    'https://seneternal.com/', 'https://www.marmaladeum.com/', 'https://calliopen.com/', 'https://plutrade.com/'])
+    assert.equal((await f.call('/sso/one-qr/start?return_to=' + encodeURIComponent(ok) + '&state=' + rand(), {method: 'GET'})).status, 200, ok);
+  // …but no other host, lookalike host, root, non-https, userinfo, or port.
+  for (const bad of ['https://evil.com/', 'https://marcusdhaynes.github.io.evil.com/SDGGold/',
+    'https://marcusdhaynes.github.io/', 'http://marcusdhaynes.github.io/SDGGold/',
+    'https://marcusdhaynes.github.io@evil.com/SDGGold/', 'https://marcusdhaynes.github.io:8443/SDGGold/', 'https://seneternal.com.evil.com/'])
+    assert.equal((await f.call('/sso/one-qr/start?return_to=' + encodeURIComponent(bad) + '&state=' + rand(), {method: 'GET'})).status, 403, bad);
   const start = await f.call('/sso/one-qr/begin', {body: {state: rand(), returnTo: 'https://www.somniel.com/somniel-login/authorize/'}});
   const {flowId, csrf} = start.json();
   const auth = {Cookie: start.headers['set-cookie'][0].split(';')[0], 'X-QR-Login-CSRF': csrf};
@@ -154,4 +170,20 @@ test('cancel stops the flow and late approval is not asserted', async t => {
   const status = (await f.call('/sso/one-qr/status', {body: {flowId}, headers: auth})).json();
   assert.notEqual(status.state, 'complete');
   assert.equal(status.assertion, undefined);
+});
+
+test('claim when Shellagram already connected revokes the just-scanned session, still connected', async t => {
+  const f = await fixture(t, {adoptResult: {connected: true, inserted: false}});
+  const state = rand();
+  const start = await f.call('/sso/one-qr/begin', {body: {state, returnTo: 'https://sdggold.somniel.com/'}});
+  const {flowId, csrf} = start.json();
+  const auth = {Cookie: start.headers['set-cookie'][0].split(';')[0], 'X-QR-Login-CSRF': csrf};
+  f.approve(); await sleep(20);
+  const done = (await f.call('/sso/one-qr/status', {body: {flowId}, headers: auth})).json();
+  const claims = verifyQrIdentityAssertion(done.assertion, {jwks: f.s.jwks(), issuer: origin});
+  const claimed = await f.call('/internal/one-qr/claim',
+    {body: {jti: claims.jti, telegramId: '424242', uid: '94b09f74-0e3c-4a20-876a-633165fed987'},
+     headers: {Authorization: 'Bearer ' + 'C'.repeat(43)}});
+  assert.deepEqual(claimed.json(), {connected: true});
+  assert.ok(f.revoked.includes('SYNTHETIC-MTPROTO-SESSION'));
 });

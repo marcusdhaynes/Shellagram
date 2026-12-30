@@ -34,13 +34,19 @@ const same = (a, b) => opaque(a) && opaque(b) && timingSafeEqual(Buffer.from(a),
 const deny = () => { throw Error('QR login unavailable'); };
 const COOKIE = '__Host-shellagram-one-qr';
 const safeQR = x => typeof x === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(x) && x.length <= 500000;
-// Same allowlist as Somniel Login's validReturnTo() (one-qr.mjs).
+// Same allowlist as Somniel Login's validReturnTo() (one-qr.mjs):
+// somniel.com + subdomains, and any app path (one or more segments) on
+// Marcus's GitHub Pages host — exact host only, no other-host redirect.
 export function validReturnTo(value) {
   let url; try { url = new URL(value); } catch { return false; }
   if (url.protocol !== 'https:' || url.username || url.password) return false;
   const host = url.hostname.toLowerCase();
   if (host === 'somniel.com' || host === 'www.somniel.com' || /^[a-z0-9-]+\.somniel\.com$/.test(host)) return true;
-  return host === 'marcusdhaynes.github.io' && url.pathname.startsWith('/Somniel/somniel-login/');
+  // Somniel apps on their own domains (exact hosts only).
+  if (['seneternal.com','www.seneternal.com','marmaladeum.com','www.marmaladeum.com',
+       'calliopen.com','www.calliopen.com','plutrade.com','www.plutrade.com'].includes(host)) return true;
+  return host === 'marcusdhaynes.github.io' && !url.port &&
+    /^\/[A-Za-z0-9._~-]+(?:\/.*)?$/.test(url.pathname);
 }
 const json = (res, status, body) => {
   res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'});
@@ -173,8 +179,8 @@ export function openQrLogin({origin, filename, key, telegram, signer, claimSecre
         // Keep the completed flow pollable until the assertion expires,
         // then drop it (the staged session has its own longer window).
         clearTimeout(f.timer);
-        f.expires = now() + 130000;
-        f.timer = setTimeout(() => flows.delete(f.id), 130000); f.timer.unref?.();
+        f.expires = now() + 310000;
+        f.timer = setTimeout(() => flows.delete(f.id), 310000); f.timer.unref?.();
       } catch {
         await revokePending(f, result.session);
         if (f.phase !== 'cancelled') f.phase = 'failed';
@@ -240,9 +246,26 @@ export function openQrLogin({origin, filename, key, telegram, signer, claimSecre
 
   const JS = `
 const q=new URLSearchParams(location.search);
-const status=document.querySelector('#status'),qr=document.querySelector('#qr'),cancel=document.querySelector('#cancel'),fallback=document.querySelector('#fallback'),passwordForm=document.querySelector('#password-form'),passwordInput=document.querySelector('#password');
-let flowId=null,csrf=null,busy=false,closed=false;
+const status=document.querySelector('#status'),qr=document.querySelector('#qr'),cancel=document.querySelector('#cancel'),fallback=document.querySelector('#fallback'),fallbackLink=document.querySelector('#fallback-link'),passwordForm=document.querySelector('#password-form'),passwordInput=document.querySelector('#password');
+let flowId=null,csrf=null,busy=false,closed=false,userCancelled=false;
 const msg=s=>{status.textContent=s;};
+// return_to was allowlisted server-side at begin; re-validate here
+// before using it as a postMessage target or redirect (same allowlist
+// as validReturnTo in this file / one-qr.mjs in Somniel Login).
+function returnTarget(){try{const u=new URL(q.get('return_to'));if(u.protocol!=='https:'||u.username||u.password)return null;const h=u.hostname.toLowerCase();if(h==='somniel.com'||h==='www.somniel.com'||/^[a-z0-9-]+\\.somniel\\.com$/.test(h))return u;if(['seneternal.com','www.seneternal.com','marmaladeum.com','www.marmaladeum.com','calliopen.com','www.calliopen.com','plutrade.com','www.plutrade.com'].includes(h))return u;if(h==='marcusdhaynes.github.io'&&/^\\/[A-Za-z0-9._~-]+(?:\\/.*)?$/.test(u.pathname))return u;}catch{}return null;}
+const ret=returnTarget();
+if(ret&&fallbackLink)fallbackLink.href=ret.href;
+function postToOpener(data){if(window.opener&&ret){try{window.opener.postMessage(data,ret.origin);return true;}catch{}}return false;}
+// Any failure: tell the opener immediately so Somniel Login triggers
+// the normal Telegram login there; with no opener, return to the
+// login panel with one_qr_failed so it does the same. Never a
+// dead-end page. The fallback link below also goes straight back.
+function fail(text){
+ if(closed)return;closed=true;qr.hidden=true;qr.removeAttribute('src');passwordForm.hidden=true;passwordInput.value='';
+ msg(text+' Returning to Somniel Login…');
+ if(postToOpener({type:'somniel-one-qr-failed',state:q.get('state')}))return;
+ if(ret){const u=new URL(ret.href);u.searchParams.set('one_qr_failed','1');u.searchParams.set('one_qr_state',q.get('state')||'');setTimeout(()=>location.assign(u.href),1200);}
+}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',...(csrf?{'X-QR-Login-CSRF':csrf}:{})},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',redirect:'error'});if(!r.ok)throw Error('unavailable');return r.json();}
 async function step(action='status',password){
  if(closed||busy||!flowId)return;busy=true;
@@ -251,33 +274,41 @@ async function step(action='status',password){
   if(v.state==='complete'&&typeof v.assertion==='string'){
    closed=true;passwordInput.value='';passwordForm.hidden=true;qr.hidden=true;qr.removeAttribute('src');
    msg('Telegram approved. Returning to Somniel Login…');
-   const target=q.get('return_origin');
-   if(window.opener&&target&&/^https:\\/\\/[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(target)){window.opener.postMessage({type:'somniel-qr-identity',assertion:v.assertion,state:q.get('state')},target);}
-   else{msg('Telegram approved. Copy this one-time Somniel Login code within two minutes:');const c=document.createElement('code');c.textContent=v.assertion;c.style.wordBreak='break-all';document.body.append(c);}
+   if(postToOpener({type:'somniel-one-qr-assertion',assertion:v.assertion,state:q.get('state')}))return;
+   if(ret){const u=new URL(ret.href);u.searchParams.set('one_qr_assertion',v.assertion);u.searchParams.set('one_qr_state',q.get('state')||'');location.assign(u.href);return;}
+   msg('Telegram approved, but the return address was invalid. Use the standard Somniel Login below.');
    return;
   }
   passwordForm.hidden=v.state!=='password';if(passwordForm.hidden)passwordInput.value='';
   if(v.state==='qr'&&typeof v.qrDataUrl==='string'&&/^data:image\\/png;base64,[A-Za-z0-9+/=]+$/.test(v.qrDataUrl)){qr.src=v.qrDataUrl;qr.hidden=false;msg('Scan the QR code in your own official Telegram app under Settings → Devices → Link Desktop Device. Approve only if you want to sign in to Somniel with this Telegram account.');}
-  else{qr.hidden=true;qr.removeAttribute('src');msg(v.state==='password'?'Telegram requires your two-step verification password. It is sent directly through the official MTProto authorization, without storing it.':v.state==='failed'||v.state==='cancelled'?'Authorization did not complete. Use the standard Somniel Login below.':'Waiting for official Telegram authorization…');if(v.state==='failed'||v.state==='cancelled')closed=true;}
- }catch{qr.hidden=true;qr.removeAttribute('src');msg('Authorization could not be completed. Use the standard Somniel Login below.');closed=true;}
+  else if(v.state==='password'){qr.hidden=true;qr.removeAttribute('src');msg('Telegram requires your two-step verification password. It is sent directly through the official MTProto authorization, without storing it.');}
+  else if(v.state==='failed'||v.state==='cancelled'){
+   if(userCancelled){closed=true;qr.hidden=true;qr.removeAttribute('src');msg('Cancelled.');if(window.opener)window.close();else if(ret)location.assign(ret.href);}
+   else fail('Authorization did not complete.');
+  }
+  else{qr.hidden=true;qr.removeAttribute('src');msg('Waiting for official Telegram authorization…');}
+ }catch{
+  if(userCancelled){closed=true;msg('Cancelled.');if(window.opener)window.close();else if(ret)location.assign(ret.href);}
+  else fail('Authorization could not be completed.');
+ }
  finally{busy=false;if(!closed&&action!=='cancel')setTimeout(()=>step(),1800);}
 }
-cancel.addEventListener('click',()=>{if(!busy&&flowId){passwordInput.value='';step('cancel');}});
+cancel.addEventListener('click',()=>{if(!busy&&flowId){userCancelled=true;passwordInput.value='';step('cancel');}});
 passwordForm.addEventListener('submit',e=>{e.preventDefault();if(!busy&&passwordInput.value){const p=passwordInput.value;passwordInput.value='';step('password',p);}});
 (async()=>{try{
  const v=await post('/sso/one-qr/begin',{state:q.get('state'),returnTo:q.get('return_to')});flowId=v.flowId;csrf=v.csrf;step();
-}catch{msg('QR sign-in is unavailable. Use the standard Somniel Login below.');}})();
+}catch{fail('QR sign-in is unavailable.');}})();
 `;
   function page(res) {
     res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
     res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in to Somniel with Telegram</title>' +
       '<style>body{font:16px system-ui;background:#111a2d;color:#eef4ff;text-align:center;max-width:38rem;padding:1.5rem;margin:5vh auto}img{width:min(280px,90vw);height:auto}button{padding:.7rem 1rem;margin:1rem}p{line-height:1.5}a{color:#b6d8ff}</style>' +
-      '<h1>Sign in to Somniel with Telegram</h1><p>One scan signs you in: approve Shellagram in your own official Telegram app and Somniel Login receives a short-lived signed proof of this Telegram account. No password or phone number is stored.</p>' +
+      '<h1>Sign in to Somniel with Telegram</h1><p>One scan does both: approve Shellagram in your own official Telegram app and you are signed in to Somniel and connected to Shellagram. No second QR. No password or phone number is stored.</p>' +
       '<p id="status" role="status">Preparing official Telegram authorization…</p><img id="qr" alt="Official Telegram login QR code" hidden><br>' +
       '<form id="password-form" hidden><label for="password">Telegram two-step verification password</label><br><input id="password" type="password" maxlength="512" autocomplete="current-password" required><button type="submit">Verify with Telegram</button></form>' +
       '<button id="cancel" type="button">Cancel</button>' +
-      '<p id="fallback">Prefer another method? <a href="/auth/login">Standard Somniel Login</a></p>' +
+      '<p id="fallback"><a id="fallback-link" href="#">Return to Somniel Login</a></p>' +
       '<script src="/sso/one-qr/start.js"></script></html>');
   }
   const cookieValue = req => {
@@ -286,7 +317,10 @@ passwordForm.addEventListener('submit',e=>{e.preventDefault();if(!busy&&password
     return opaque(v) ? v : null;
   };
   const writeCookie = (res, v, age) =>
-    res.setHeader('Set-Cookie', COOKIE + '=' + v + '; Path=/sso/one-qr; Secure; HttpOnly; SameSite=Lax; Max-Age=' + age);
+    // __Host- prefix requires Path=/ (plus Secure, no Domain); with a
+  // narrower path browsers silently drop the cookie, every status poll
+  // then 403s and the page dead-ends at 'could not be completed'.
+  res.setHeader('Set-Cookie', COOKIE + '=' + v + '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=' + age);
 
   async function handle(req, res) {
     try {
@@ -322,9 +356,15 @@ passwordForm.addEventListener('submit',e=>{e.preventDefault();if(!busy&&password
             !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.uid || '')) deny();
         const claimed = claimStaged({jti: v.jti, telegramId: v.telegramId});
         try {
-          const connected = await adoptConnection({uid: v.uid, telegramId: claimed.telegramId, session: claimed.session});
-          if (connected !== true) { try { await telegram.disconnect(claimed.session); } catch {} }
-          return json(res, 200, {connected: connected === true});
+          // One QR authorized both halves: adopt this staged MTProto
+          // session as the Shellagram connection. If a connection for
+          // this account already exists, revoke the just-scanned
+          // session instead of forgetting a live Telegram device.
+          const adopted = await adoptConnection({uid: v.uid, telegramId: claimed.telegramId, session: claimed.session});
+          const connected = adopted === true || adopted?.connected === true;
+          const inserted = adopted === true || adopted?.inserted === true;
+          if (!inserted) { try { await telegram.disconnect(claimed.session); } catch {} }
+          return json(res, 200, {connected});
         } catch {
           try { await telegram.disconnect(claimed.session); } catch {}
           return json(res, 200, {connected: false});

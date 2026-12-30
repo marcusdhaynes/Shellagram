@@ -7,8 +7,9 @@ login + owner-intent QR flow unchanged and remains the fallback.
 ## Shellagram backend
 
 `GET /sso/one-qr/start?return_to=…&state=…` — `return_to` allowlist identical
-to frontend `validReturnTo()` (somniel.com + subdomains, github.io
-`/Somniel/somniel-login/`), `state` opaque 43 chars. Page shows the single
+to frontend `validReturnTo()` (somniel.com + subdomains, and any app path
+`/<App>/…` on exact host `marcusdhaynes.github.io`; no other host),
+`state` opaque 43 chars. Page shows the single
 official MTProto QR (+ official 2FA password step if Telegram asks), polls
 `POST /sso/one-qr/{begin,status,password,cancel}` (HttpOnly cookie + CSRF,
 origin/host checked, start rate-limited). On approval the identity is
@@ -62,3 +63,23 @@ applied, edge secrets set, function deployed `verify_jwt=false`
 backup, or remove `SOMNIEL_QR_IDENTITY_PRIVATE_JWK`; edge can be deleted
 without affecting OIDC login. Frontend flag flip is a separate step after
 Marcus's `?one_qr=1` scan test.
+
+## 2026-12-30 fix: no second QR, ever
+
+Marcus's scan succeeded (MTProto approved, assertion minted, session
+staged) but sign-in did not complete and the Telegram OIDC QR appeared
+as a second QR. Root cause: the edge function's CORS preflight returned
+a JSON body with status 204, which throws in the Fetch spec, so
+preflight returned 500 and the browser never sent the exchange POST
+(jti never consumed, staged session never claimed).
+
+Fixes: edge v2 returns `204` with a null body, stage-only logs,
+`{username, connected}` in the success response, custom app domains in
+CORS, assertion window 300 s. Panel v1.8.0 never auto-starts Telegram
+OIDC after a one-QR attempt (failure = retry message; standard sign-in
+is the explicit unchecked choice) and shows a "Logged in as @username"
+indicator on every app/origin with a shared session. The single
+Telegram QR + Stay Logged In authorizes both halves: Somniel session
+and Shellagram connection adoption in the same exchange; if already
+connected, the just-scanned session is revoked instead of forgotten.
+Edge source is now tracked at `rebuild/edge/`.

@@ -124,7 +124,7 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
    if(!current||current.payload!==r.payload||current.expires<=now()||rowFor(x.uid))reject();
    sql('INSERT INTO owner_connections VALUES(?,?)').run(x.uid,seal('owner:'+x.uid,{telegramId:x.telegramId,session:r.value.session}));
    sql('DELETE FROM owner_staged WHERE flow=?').run(input.flow);sql('DELETE FROM owner_pending WHERE id=?').run(r.value.pendingId);
-   db.exec('COMMIT');return true;
+   db.exec('COMMIT');return {connected:true,inserted:true};
   }catch(e){db.exec('ROLLBACK');throw e;}
  }
  async function revokeStaged(input){
@@ -152,12 +152,12 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   only(input,['uid','telegramId','session']);
   if(!uid(input.uid)||!tg(input.telegramId)||typeof input.session!=='string'||!input.session||input.session.length>32768)reject();
   const existing=rowFor(input.uid);
-  if(existing)return existing.telegramId===input.telegramId;
+  if(existing)return {connected:existing.telegramId===input.telegramId,inserted:false};
   const self=await telegram.withClient(input.session,c=>telegram.verifiedSelf(c));
   if(String(self?.id)!==input.telegramId)reject();
   db.exec('BEGIN IMMEDIATE');try{
    const nowRow=rowFor(input.uid);
-   if(nowRow){db.exec('ROLLBACK');return nowRow.telegramId===input.telegramId;}
+   if(nowRow){db.exec('ROLLBACK');return {connected:nowRow.telegramId===input.telegramId,inserted:false};}
    sql('INSERT INTO owner_connections VALUES(?,?)').run(input.uid,seal('owner:'+input.uid,{telegramId:input.telegramId,session:input.session}));
    db.exec('COMMIT');return true;
   }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
