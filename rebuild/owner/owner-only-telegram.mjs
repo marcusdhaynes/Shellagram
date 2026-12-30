@@ -144,6 +144,24 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
    try{const p=open('pending:'+r.id,r.payload);await telegram.cleanupPending(p.session);sql('DELETE FROM owner_pending WHERE id=?').run(r.id);}catch{sql('UPDATE owner_pending SET cleanup_at=? WHERE id=?').run(now()+60000,r.id);}
   }
  }
+ // One-QR adoption: caller (secret-authenticated Edge Function via
+ // qr-login claim) verified a signed assertion for this Telegram account
+ // and mapped it to this Somniel uid. Verify staged session live, insert
+ // only if absent, never overwrite an existing connection.
+ async function adoptQrConnection(input){
+  only(input,['uid','telegramId','session']);
+  if(!uid(input.uid)||!tg(input.telegramId)||typeof input.session!=='string'||!input.session||input.session.length>32768)reject();
+  const existing=rowFor(input.uid);
+  if(existing)return existing.telegramId===input.telegramId;
+  const self=await telegram.withClient(input.session,c=>telegram.verifiedSelf(c));
+  if(String(self?.id)!==input.telegramId)reject();
+  db.exec('BEGIN IMMEDIATE');try{
+   const nowRow=rowFor(input.uid);
+   if(nowRow){db.exec('ROLLBACK');return nowRow.telegramId===input.telegramId;}
+   sql('INSERT INTO owner_connections VALUES(?,?)').run(input.uid,seal('owner:'+input.uid,{telegramId:input.telegramId,session:input.session}));
+   db.exec('COMMIT');return true;
+  }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
+ }
  async function ownerStatus(input){only(input,['context','serviceContext']);const x=await auth(input.context,input.serviceContext);if(x.authorizationFlow)reject();const account=await connected(x);return {connected:!!account,...(account?{account}:{})};}
  const connectionBinding=(x,r)=>createHmac('sha256',key).update('owner-view-v1:'+x.uid+':'+r.telegramId+':'+r.session).digest('base64url');
  async function privateGrantTag(input){const x=await privateOwner(input);const r=rowFor(x.uid);if(!r||r.telegramId!==x.telegramId||revoking.has(x.uid))return null;return connectionBinding(x,r);}
@@ -196,5 +214,5 @@ export function openOwnerOnlyTelegram({filename,key,telegram,verifyOwner,verifyP
   }finally{revoking.delete(x.uid);}
  }
  async function close(){for(const set of activeReads.values())for(const r of set)r.abort();activeReads.clear();for(const f of flows.values()){f.controller.abort();f.passwordReject?.(Error('Cancelled'));f.passwordResolve=undefined;f.passwordReject=undefined;clearTimeout(f.timer);}await Promise.allSettled([...flows.values()].map(f=>f.work));db.close();}
- return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged,privateGrantTag,privatePassphraseProfile}:{})});
+ return Object.freeze({start,status,cancel,submitOfficialPassword,ownerStatus,ownerRevoke,ownerReadBinding,withOwnerRead,cleanupExpired,close,adoptQrConnection,...(stageOnly?{checkExistingForIntent,finalizeStaged,revokeStaged,privateGrantTag,privatePassphraseProfile}:{})});
 }

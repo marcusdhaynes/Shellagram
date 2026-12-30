@@ -10,6 +10,8 @@ import {openOwnerIdentity} from '../../owner/owner-identity.mjs';
 import {openOwnerEntry} from '../../owner/entry-http.mjs';
 import {openOwnerOnlyTelegram} from '../../owner/owner-only-telegram.mjs';
 import {TelegramAdapter} from '../../telegram.mjs';
+import {openQrIdentitySigner} from '../../owner/qr-identity-assertion.mjs';
+import {openQrLogin} from '../../owner/qr-login.mjs';
 const required=name=>{const v=process.env[name];if(!v)throw Error('Missing required app-local configuration: '+name);return v};
 const key=name=>{const k=Buffer.from(required(name),'base64');if(k.length!==32)throw Error('Invalid scoped key: '+name);return k};
 const origin=required('PUBLIC_ORIGIN'),project=required('SOMNIEL_PROJECT_URL'),publishableKey=required('SOMNIEL_PUBLISHABLE_KEY');
@@ -25,15 +27,21 @@ authority=openOwnerIntentAuthority({filename:resolve(data,'owner-intents.sqlite'
  checkExisting:owner=>service.checkExistingForIntent({owner,serviceContext:privateContext}),
  activateStaged:v=>service.finalizeStaged({...v,serviceContext:privateContext}),activateBrowser:v=>deviceAccess.activate(v.owner,v.flow),revokeStaged:v=>service.revokeStaged({...v,serviceContext:privateContext})});
 const intent=createOwnerIntentHttp({origin,authority,ownerService:service,privateContext,deviceAccess});
+// One-QR Somniel login is opt-in: without a signing key routes are absent
+// and the existing Somniel-first flow is the only path.
+const qrLogin=process.env.SOMNIEL_QR_IDENTITY_PRIVATE_JWK?openQrLogin({origin,filename:resolve(data,'qr-login.sqlite'),key:key('OWNER_CONNECTION_KEY'),telegram,
+ signer:openQrIdentitySigner({issuer:origin,privateJwk:JSON.parse(process.env.SOMNIEL_QR_IDENTITY_PRIVATE_JWK),kid:process.env.SOMNIEL_QR_IDENTITY_KID||undefined}),
+ claimSecret:process.env.SOMNIEL_ONE_QR_CLAIM_SECRET||null,adoptConnection:v=>service.adoptQrConnection(v)}):null;
 const entry=openOwnerEntry({origin,filename:resolve(data,'owner-browser.sqlite'),key:key('OWNER_BROWSER_KEY'),identity,ownerService:service,privateServiceContext:privateContext,deviceAccess,sessionTtlMs:43200000,
  viewer:{publicDir:process.env.PUBLIC_DIR||resolve('public'),telegram,allowDirectOwnerStart:true}});
 const server=createServer(async(req,res)=>{
  try{const parsed=new URL(req.url,origin);if(parsed.origin!==origin)throw Error('Bad request');
  if(parsed.pathname==='/health'&&req.method==='GET'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end('{"ok":true}');}
+ if(qrLogin?.matches(parsed.pathname))return await qrLogin.handle(req,res);
  if(intent.matches(parsed.pathname))return await intent.handle(req,res);
  return await entry.handler(req,res);
  }catch{if(!res.headersSent)res.writeHead(403,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"Request unavailable"}');}
 });
-let cleaning=false;const timer=setInterval(async()=>{if(cleaning)return;cleaning=true;try{await intent.cleanup();await service.cleanupExpired();}catch{/* no sensitive logging */}finally{cleaning=false;}},1000);timer.unref();
+let cleaning=false;const timer=setInterval(async()=>{if(cleaning)return;cleaning=true;try{await intent.cleanup();await service.cleanupExpired();await qrLogin?.cleanupExpired();}catch{/* no sensitive logging */}finally{cleaning=false;}},1000);timer.unref();
 server.listen(Number(process.env.PORT||3000),'0.0.0.0');
-process.on('SIGTERM',()=>{clearInterval(timer);server.close(async()=>{entry.close();deviceAccess.close();await service.close();authority.close();identity.close();process.exit(0);});});
+process.on('SIGTERM',()=>{clearInterval(timer);server.close(async()=>{entry.close();deviceAccess.close();await service.close();await qrLogin?.close();authority.close();identity.close();process.exit(0);});});
