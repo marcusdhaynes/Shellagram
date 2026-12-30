@@ -247,8 +247,8 @@ async function loadResults(reset=false){
   const fragment=document.createDocumentFragment();const render=item=>fileView&&!transcriptView?drawVirtualFile(item):drawMessage(item);
   if(history&&direction==='latest'){for(const item of [...items].reverse())fragment.append(render(item));list.prepend(fragment)}
   else{for(const item of items)fragment.append(render(item));list.append(fragment)}
-  resultCursor=data.nextCursor||null;
-  historyRetry=false;show('history-retry',false);text('history-retry','Retry loading messages');if(history&&calendarDay&&(!fileView||transcriptView)&&!list.childElementCount&&resultCursor){text('history-retry','Continue checking this day');show('history-retry')}show('more-results',!history&&!!resultCursor);show('virtual-file-more',fileView&&!transcriptView&&!!resultCursor);
+  resultCursor=data.nextCursor||null;if(history&&!calendarDay&&Number.isSafeInteger(data.total))text('content-subtitle',(activeDialog?.kind||'Cloud history')+' · '+data.total.toLocaleString()+' message'+(data.total===1?'':'s'));
+  historyRetry=false;show('history-retry',false);text('history-retry','Retry loading messages');if(history&&calendarDay&&(!fileView||transcriptView)&&!list.childElementCount&&resultCursor){text('history-retry','Continue checking this day');show('history-retry')}show('more-results',!!resultCursor&&!(fileView&&!transcriptView));text('more-results',history?(direction==='latest'?'Load earlier messages':'Load newer messages'):'Load more');show('virtual-file-more',fileView&&!transcriptView&&!!resultCursor);
   if(history){
    historyScrollAfter=Date.now()+200;
    const added=reset?Math.max(0,list.scrollHeight-list.clientHeight):Math.max(0,list.scrollHeight-previousHeight);historyThreshold=Math.max(180,Math.min(list.clientHeight*4,added*0.5));
@@ -263,7 +263,7 @@ function drawVirtualFile(msg){const m=msg.media,details=el('details','virtual-fi
  details.addEventListener('toggle',()=>{if(details.open&&!details.querySelector('.message'))details.append(drawMessage(msg))});return details}
 function drawMessage(msg){
  const transcript=transcriptView&&!!calendarDay&&!calendarView,viewOnly=fileView;
- const node=el('article','message'+(msg.outgoing?' outgoing':'')+(transcript?' transcript-record':''));if(msg.ref!=null)node.dataset.ref=String(msg.ref);
+ const node=el('article','message'+(msg.service?' service':'')+(msg.outgoing?' outgoing':'')+(transcript?' transcript-record':''));if(msg.ref!=null)node.dataset.ref=String(msg.ref);
  node.setAttribute('role','listitem');
  if(transcript){node.append(el('div','transcript-sender',transcriptSender(msg,me?.telegram?.account?.name)));}else{const meta=el('div','message-meta');meta.append(el('span','',msg.dialogTitle||msg.sender||(msg.outgoing?'You':'')),el('time','',dateLabel(msg.date)));node.append(meta)}
  if(msg.text)node.append(el('p','message-text',msg.text));

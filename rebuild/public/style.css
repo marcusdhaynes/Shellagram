@@ -39,3 +39,5 @@ main{flex:1}.workspace{display:grid;grid-template-columns:minmax(250px,360px) mi
 .lightbox{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out;padding:16px;box-sizing:border-box}
 .lightbox-image{max-width:100%;max-height:calc(100vh - 56px);max-height:calc(100dvh - 56px);object-fit:contain;border-radius:6px}
 .lightbox-hint{color:#cfd8dc;font-size:.8rem;margin-top:10px;text-align:center}
+
+.message.service{align-self:center;background:transparent;border:0;color:var(--muted);text-align:center;min-width:0}.message.service .message-meta{justify-content:center}.message.service .message-text{color:var(--muted);font-style:italic}

@@ -17,6 +17,77 @@ const photoSizes=photo=>(photo?.sizes||[]).map(s=>({s,size:Number(s.size??s.size
 const photoSize=photo=>Math.max(0,...photoSizes(photo).map(x=>x.size));
 const photoDims=photo=>{const best=photoSizes(photo).filter(x=>x.w>0&&x.h>0).sort((a,b)=>b.w*b.h-a.w*a.h)[0];return best?{width:best.w,height:best.h}:{}};
 const mediaKey=(photo,doc)=>photo?.id!=null?'photo:'+String(photo.id):doc?.id!=null?'doc:'+String(doc.id):undefined;
+
+// Human-readable text for Telegram service messages (MessageAction*).
+// These are real history entries (joined, calls, pins, title/photo changes);
+// rendering them all as a generic "Service message" hid what happened, and
+// in chats whose only entry is a contact-signup notice it looked like the
+// rest of the conversation was missing.
+const dur=sec=>{sec=Number(sec);if(!Number.isFinite(sec)||sec<=0)return'';const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),x=sec%60;return ' ('+(h?h+'h ':'')+(m||h?m+'m ':'')+x+'s)'};
+export function serviceText(m,d={}){
+ const a=m?.action;if(!a)return'';
+ const who=text(m.sender?.firstName||m.postAuthor||'')||(m.out?'You':'');
+ const name=who||text(d.title||'')||'Someone';
+ const title=text(a.title||'');
+ switch(a.className){
+  case 'MessageActionContactSignUp':return name+' joined Telegram';
+  case 'MessageActionPhoneCall':{const kind=a.video?'Video call':'Phone call';const reason=a.reason?.className||'';
+   if(reason.includes('Missed'))return 'Missed '+kind.toLowerCase()+(who&&!m.out?' from '+who:'');
+   if(reason.includes('Busy'))return kind+' — busy';
+   if(reason.includes('Declined'))return kind+' declined';
+   return kind+dur(a.duration)}
+  case 'MessageActionPinMessage':return (who?who+' pinned a message':'Pinned message');
+  case 'MessageActionChatCreate':return (who?who+' created the group':'Group created')+(title?' “'+title+'”':'');
+  case 'MessageActionChannelCreate':return (who?who+' created the channel':'Channel created')+(title?' “'+title+'”':'');
+  case 'MessageActionChatEditTitle':return (who?who+' changed the name to':'Name changed to')+(title?' “'+title+'”':'');
+  case 'MessageActionChatEditPhoto':return (who?who+' changed the photo':'Photo changed');
+  case 'MessageActionChatDeletePhoto':return (who?who+' removed the photo':'Photo removed');
+  case 'MessageActionChatAddUser':return (who?who+' added a member':'Member added');
+  case 'MessageActionChatDeleteUser':return (who?who+' removed a member':'Member removed');
+  case 'MessageActionChatJoinedByLink':return name+' joined via invite link';
+  case 'MessageActionChatJoinedByRequest':return name+' joined by request';
+  case 'MessageActionChatMigrateTo':return 'Group upgraded to a supergroup';
+  case 'MessageActionChannelMigrateFrom':return 'Supergroup created from the group'+(title?' “'+title+'”':'');
+  case 'MessageActionHistoryClear':return 'History cleared';
+  case 'MessageActionScreenshotTaken':return name+' took a screenshot';
+  case 'MessageActionGameScore':return name+' scored '+text(a.score??'')+' in a game';
+  case 'MessageActionPaymentSent':case 'MessageActionPaymentSentMe':return 'Payment sent';
+  case 'MessageActionPaymentRefunded':return 'Payment refunded';
+  case 'MessageActionCustomAction':return text(a.message||'')||'Service message';
+  case 'MessageActionBotAllowed':return 'Bot allowed to message';
+  case 'MessageActionSecureValuesSent':case 'MessageActionSecureValuesSentMe':return 'Secure values sent';
+  case 'MessageActionGeoProximityReached':return 'Live location proximity alert';
+  case 'MessageActionGroupCall':return a.duration?'Group call ended'+dur(a.duration):'Group call started';
+  case 'MessageActionGroupCallScheduled':return 'Group call scheduled';
+  case 'MessageActionInviteToGroupCall':return name+' invited members to a group call';
+  case 'MessageActionSetMessagesTTL':return Number(a.period)>0?'Auto-delete timer set':'Auto-delete timer turned off';
+  case 'MessageActionSetChatTheme':return 'Chat theme changed';
+  case 'MessageActionSetChatWallPaper':return 'Chat wallpaper changed';
+  case 'MessageActionGiftPremium':case 'MessageActionGiftCode':return 'Telegram Premium gift';
+  case 'MessageActionGiftStars':case 'MessageActionPrizeStars':case 'MessageActionStarGift':case 'MessageActionStarGiftUnique':case 'MessageActionGiftTon':return 'Gift sent';
+  case 'MessageActionGiveawayLaunch':return 'Giveaway started';
+  case 'MessageActionGiveawayResults':return 'Giveaway results';
+  case 'MessageActionBoostApply':return 'Channel boosted';
+  case 'MessageActionTopicCreate':return 'Topic created'+(title?' “'+title+'”':'');
+  case 'MessageActionTopicEdit':return 'Topic edited'+(title?' “'+title+'”':'');
+  case 'MessageActionSuggestProfilePhoto':return 'Suggested profile photo';
+  case 'MessageActionSuggestBirthday':return 'Suggested birthday';
+  case 'MessageActionRequestedPeer':case 'MessageActionRequestedPeerSentMe':return 'Shared a chat';
+  case 'MessageActionWebViewDataSent':case 'MessageActionWebViewDataSentMe':return 'Data sent from a web app';
+  case 'MessageActionConferenceCall':return 'Conference call'+dur(a.duration);
+  case 'MessageActionTodoCompletions':case 'MessageActionTodoAppendTasks':return 'To-do list updated';
+  case 'MessageActionNoForwardsToggle':return 'Forwarding '+(a.prevValue?'allowed':'restricted');
+  case 'MessageActionNoForwardsRequest':return 'Forwarding change requested';
+  case 'MessageActionPollAppendAnswer':return 'Poll option added';
+  case 'MessageActionPollDeleteAnswer':return 'Poll option removed';
+  case 'MessageActionChangeCreator':return 'Group creator changed';
+  case 'MessageActionNewCreatorPending':return 'New group creator pending';
+  case 'MessageActionPaidMessagesPrice':return 'Paid message price changed';
+  case 'MessageActionPaidMessagesRefunded':return 'Paid messages refunded';
+  case 'MessageActionSuggestedPostApproval':case 'MessageActionSuggestedPostSuccess':case 'MessageActionSuggestedPostRefund':return 'Suggested post update';
+  default:return 'Service message';
+ }
+}
 export const peerKey=ref=>{if(!ref||typeof ref!=='object')return String(ref);for(const k of ['userId','chatId','channelId'])if(ref[k]!=null)return k+':'+String(ref[k]);return ref.className||'peer'};
 export class TelegramAdapter{
  constructor({apiId,apiHash}){this.configured=Number.isSafeInteger(apiId)&&apiId>0&&/^[a-f0-9]{32}$/i.test(apiHash||'');this.apiId=apiId;this.apiHash=apiHash;this.pool=new Map()}
@@ -89,7 +160,7 @@ export class TelegramAdapter{
   const e=d.entity;
   // InputPeer objects are retained only in server-side opaque handles.
   let key='';try{key=String(utils.getPeerId(e||d.inputEntity))}catch{key=String(d.id??'')}
-  return {ref:d.inputEntity,key,title:d.title||'Saved Messages',kind:e?.self?'saved':d.isUser?'private':d.isChannel&&!e?.megagroup?'channel':'group',unread:d.unreadCount||0,preview:text(d.message?.message).slice(0,250),date:date(d.date),protected:!!e?.noforwards,archived:!!d.archived,pinned:!!d.pinned}
+  return {ref:d.inputEntity,key,title:d.title||'Saved Messages',kind:e?.self?'saved':d.isUser?'private':d.isChannel&&!e?.megagroup?'channel':'group',unread:d.unreadCount||0,preview:(text(d.message?.message)||serviceText(d.message,{title:d.title})).slice(0,250),date:date(d.date),protected:!!e?.noforwards,archived:!!d.archived,pinned:!!d.pinned}
  }
  async dialogs(c){
   // Retrieve EVERY conversation: folder 0 (main list, which also contains
@@ -111,7 +182,7 @@ export class TelegramAdapter{
  }
  message(m,d){const media=m.media,doc=m.document,photo=m.photo;let kind=null;const sticker=!!doc?.attributes?.some(a=>a.className==='DocumentAttributeSticker'||a.className==='DocumentAttributeCustomEmoji');const protectedMedia=!!(d.protected||m.noforwards||media?.ttlSeconds||m.ttlPeriod||media?.spoiler||media?.className==='MessageMediaPaidMedia');
   if(photo)kind='photo';else if(media?.poll)kind='poll';else if(media?.geo||media?.venue)kind='location';else if(media?.phoneNumber||media?.firstName)kind='contact';else if(media?.game)kind='game';else if(media?.invoice)kind='invoice';else if(media?.webpage)kind='link';else if(doc){const attrs=doc.attributes||[];kind=attrs.some(a=>a.voice)?'voice':doc.mimeType?.startsWith('video/')?'video':doc.mimeType?.startsWith('audio/')?'audio':/^image\/(jpeg|png|webp|gif)$/i.test(doc.mimeType||'')?'photo':'document'}
-  return {ref:m.id,text:text(m.message)||(kind==='poll'?text(media.poll?.question?.text||media.poll?.question):kind==='location'?text(media.venue?.title||media.venue?.address):kind==='contact'?[media.firstName,media.lastName].filter(Boolean).join(' '):kind==='game'?text(media.game?.title):kind==='invoice'?text(media.title):kind==='link'?text(media.webpage?.title||media.webpage?.url):m.action?'Service message':''),date:date(m.date),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||(photo?'photo.jpg':kind),size:Number(doc?.size||photoSize(photo)||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,sticker,ref:m.id,key:mediaKey(photo,doc),...photoDims(photo)}:undefined}
+  return {ref:m.id,text:text(m.message)||(kind==='poll'?text(media.poll?.question?.text||media.poll?.question):kind==='location'?text(media.venue?.title||media.venue?.address):kind==='contact'?[media.firstName,media.lastName].filter(Boolean).join(' '):kind==='game'?text(media.game?.title):kind==='invoice'?text(media.title):kind==='link'?text(media.webpage?.title||media.webpage?.url):serviceText(m,d)),date:date(m.date),...(m.action?{service:true}:{}),sender:text(m.sender?.firstName||m.postAuthor||''),outgoing:!!m.out,media:kind?{kind,name:doc?.attributes?.find(a=>a.fileName)?.fileName||(photo?'photo.jpg':kind),size:Number(doc?.size||photoSize(photo)||0),mime:doc?.mimeType||(photo?'image/jpeg':'application/octet-stream'),protected:protectedMedia,sticker,ref:m.id,key:mediaKey(photo,doc),...photoDims(photo)}:undefined}
  }
  async messages(c,d,{offset=0,limit=30,q='',reverse=false,dayStart,dayEnd}){const isDay=dayStart!==undefined&&dayEnd!==undefined;
   const opts={limit:limit+1,offsetId:offset,...(reverse?{reverse:true}:{}),...(isDay&&!offset?{offsetDate:dayEnd}:{})};

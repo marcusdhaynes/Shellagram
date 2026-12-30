@@ -49,7 +49,7 @@ export function createServer({store,telegram,origin,publicDir,authHandler,revali
  function dialogView(uid,d){return {id:cap(uid,'dialog',d),key:d.key?createHash('sha256').update(uid+':'+d.key).digest('base64url'):undefined,title:d.title,kind:d.kind,unread:d.unread,preview:d.preview,date:d.date,archived:!!d.archived,pinned:!!d.pinned}}
  function messageView(uid,m,d){const id=cap(uid,'message',{dialog:d,id:m.ref});let media;
   if(m.media){const {ref,...fields}=m.media;media={...fields};if(!media.protected){media.downloadUrl='/api/media/'+id+'?download=1';if(['photo','audio','voice','video'].includes(media.kind))media.previewUrl='/api/media/'+id+(media.kind==='photo'?'?preview=1':'')}}
-  return {id,ref:m.ref,text:m.text,date:m.date,sender:m.sender,outgoing:m.outgoing,...(media?{media}:{})};
+  return {id,ref:m.ref,text:m.text,date:m.date,sender:m.sender,outgoing:m.outgoing,...(m.service?{service:true}:{}),...(media?{media}:{})};
  }
  async function withLegacyAccount(uid,fn){if(!telegram.configured)throw safeError(503,'Telegram developer configuration is pending');const account=store.get(uid);if(!account)throw safeError(409,'Connect Telegram first');if(busy.has(uid))throw safeError(429,'Another Telegram request is active');busy.add(uid);try{return await telegram.withClient(account.session,fn)}catch(e){if(e.expired){store.delete(uid);invalidate(uid)}throw e}finally{busy.delete(uid)}}
  const server=httpServer(async(req,res)=>{
